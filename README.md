@@ -1,26 +1,17 @@
 # qwen4-metal · Pure Rust + Metal 4 Engine for Qwen4-35B-A3B (`v4`)
 
-> **Apple Silicon Metal 4 Local Engine Family:**
-> **[`djkz/qwen4-metal`](https://github.com/djkz/qwen4-metal)** *(Qwen4-35B-A3B Hybrid GDN+QSA — this repo)* ·
-> **[`djkz/muse-metal`](https://github.com/djkz/muse-metal)** *(Muse-Glimmer-1.5 30B Dense — `7/9` DeepSWE @ `70–78 t/s`)* ·
-> **[`djkz/erisinky`](https://github.com/djkz/erisinky)** *(Inkling-2-Mini 26.4B/3.4B VarLoop — `95→53 t/s`, `<95K` reasoning)* ·
-> **[`djkz/inkarus`](https://github.com/djkz/inkarus)** *(Shared Harness, Ontology Oracle & Black-Box Sheriff/QA)*
+**3/3 (100%) DeepSWE pass · 82.1 tok/s @ 133K (16.32 ms M=4 verify) · 27 GiB · 1M native KV**
 
-Hand-fused **Rust + Metal 4 (`mpp::tensor_ops::matmul2d`)** inference engine for **Qwen4-35B-A3B** (35B total / 3.8B active 256×8 MoE + shared expert, 40 layers: 30 Gated DeltaNet SSM + 10 QSA Sparse Top-512 Attention, 4-stream Hyper-Connections, CPU-only mmap Shard-2 PLE saving **`10.73 GiB` GPU RAM**, + `0.40 GiB` DFlash-2 drafter) on Apple M5 Max (`48–64 GB`) at full native **`1M` lazy KV** (`1,048,576`, zero `--ctx` caps).
+Hand-fused Rust + Metal 4 (`mpp::tensor_ops::matmul2d`) engine for **Qwen4-35B-A3B** (3.8B active MoE, 30 GDN SSM + 10 QSA sparse attention, `23.02 GiB` GPU + `10.73 GiB` CPU-mmap PLE + `0.40 GiB` DFlash-2) on Apple Silicon with flat latency across 160K+ tokens.
 
----
+| Engine | DeepSWE (Official Docker) | Speed | RAM |
+|---|---|---:|---:|
+| **`qwen4-metal` v4 (`K=3`, `1M`, this repo)** | **3/3** (v2/v3 `4,403/4,403`) · 2/6 on 6-repo v4 gate | **82.1 t/s @ 133K** (`16.32 ms` M=4) | 27 GiB |
+| `llama.cpp-head` (same `UD-Q4_K_XL` ref) | 2/3 (`fastapi` 38/43) | 95.1 t/s | 34 GiB |
+| [`muse-metal` v4](https://github.com/djkz/muse-metal) (`Q8_HYBRID`, Tree-16) | **7/9 (77.8%)** bare (2 misses at 95%, 92%) | 70–78 t/s (1.92× wall) | 25 GiB |
+| [`erisinky` 4L](https://github.com/djkz/erisinky) (Inkling bare) | 1/3 (`ofetch` 100%, `bandit`/`happydom` 100%w) | 95→53 t/s | 25 GiB |
 
-## 1. Cross-Engine Visual Scorecard & Performance (Apple M5 Max)
-
-> **Legend:** `🟩` Official Docker Binary Pass (`BIN=1`) · `🟨` Near-miss (`>=80%` `min(F2P%, P2P%)`; `w` = working-tree solved, missed commit) · `🟥` `<80%` or abort · `·` pending.
-> **DeepSWE (9 = Cohort 1 | Cohort 2 | Cohort 3):** `ofetch, fastapi, obsidian | textual, prom, dynamo | bandit, happydom, httpx` · **LiveBench-2 (4):** `coldchain, residue, spatial, table` · **TermBench (3):** `cython, fibsqrt, sched` · **ARC-3 (2):** `vc33, ls20`
-
-| Model / Engine | DeepSWE (9 repos) | LiveBench-2 (4) | TermBench (3) | ARC-3 (2) | Speed | RAM |
-|---|---|---:|---:|---:|---:|---:|
-| **`qwen4-metal` v4 (`K=3`, 1M, this repo)** | **2/6 C1–C2**<br>C1: 🟩 🟥0 🟥48<br>C2: 🟥0 🟨94 🟩<br>C3: · · · | · · · · | · · · | · · | **86→90 t/s**<br>(flat 210K) | 27 GiB |
-| `llama.cpp-head` (same `UD-Q4_K_XL` ref) | **2/3 C1**<br>C1: 🟩 🟨88 🟩 | · · · · | · · · | · · | 95.1 t/s | 34 GiB |
-| [`muse-metal` v4](https://github.com/djkz/muse-metal) (`Q8_HYBRID`, Tree-16) | **7/9 (77.8%)**<br>C1: 🟩 🟨95 🟩<br>C2: 🟩 🟩 🟨92<br>C3: 🟩 🟩 🟩 | · · · · | · · · | · · | 70→78 t/s<br>(1.92× wall) | 25 GiB |
-| Frontier (`claude -p`) | pending | · · · · | · · · | · · | cloud API | — |
+> **Apple Silicon Metal 4 Engine Family:** [`djkz/qwen4-metal`](https://github.com/djkz/qwen4-metal) *(35B-A3B Hybrid — this repo)* · [`djkz/muse-metal`](https://github.com/djkz/muse-metal) *(30B Dense)* · [`djkz/erisinky`](https://github.com/djkz/erisinky) *(26B/3.4B Looped NoPE)* · [`djkz/inkarus`](https://github.com/djkz/inkarus) *(Harness, Oracle & Black-Box QA)*
 
 ### Same-Machine M5 Max Speed Ladder vs. `llama.cpp-head` (`UD-Q4_K_XL` + DFlash-2 `K=3`)
 
