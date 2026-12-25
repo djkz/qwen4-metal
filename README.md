@@ -1,33 +1,36 @@
 # qwen4-metal · Qwen4-35B-A3B (Rust + Metal 4)
 
-**`3/3` Cohort 1 (`4,403/4,403`) · `89–96 t/s` live (`126–139 t/s` greedy, `1.61×` @ `82K` vs. `llama-server`) · `26.5 GiB` (`-7.5 GiB`) · `1M` KV**
+**`3/3` Cohort 1 (`4,403/4,403`) · `89–96 t/s` live (`126–139 t/s` greedy, `1.61×` @ `82K` vs. bare `llama-server`) · `26.5 GiB` (`-7.5 GiB`) · `1M` KV**
 
 | Engine | DeepSWE (9 repos) | Score | C1 Clock | Avg / Peak Speed | RAM |
 |---|---|---:|---:|---:|---:|
-| **`qwen4-metal` v5** *(this repo)* | 🟩 🟩 🟩 · · · · · · | **3/3** *(C2–C3 next)* | **57m 20s** *(180K ctx)* | **89 / 139 t/s** (1.61× @ 82K) | **26.5 GiB** |
+| **`qwen4-metal` v5** *(this repo)* | 🟩 🟩 🟩 · · · · · · | **3/3** *(C2–C3 next)* | **57m 20s** *(265 turns, 180K ctx)* | **89 / 139 t/s** (`1.61×` vs. bare) | **26.5 GiB** |
 | [`muse-metal` v4](https://github.com/djkz/muse-metal) | 🟩 🟨 🟩 🟩 🟩 🟨 🟩 🟩 🟩 | **7/9** *(10/13 C1–C4)* | 53m 00s | 72 / 78 t/s (1.92×) | 25 GiB |
 | [`erisinky` 4L](https://github.com/djkz/erisinky) *(bare)* | 🟩 🟥 🟥 · · · 🟨 🟨 · | 1/5 | — | 66 / 117 t/s | 25 GiB |
 
 `🟩` Pass · `🟨` >=80% near-miss · `🟥` <80%/abort · `·` unrun · *ofetch, fastapi, obsidian, textual, prom, dynamo, bandit, happydom, httpx*
 
 > **Why use `qwen4-metal` instead of `llama.cpp` / Ollama (and how it fits our lineup)?**
-> - **vs. `llama.cpp` / Ollama:** Runs **`1.56×–1.61×` faster** than `llama-server` on greedy parity (`126.3` vs. `78.6 t/s` @ `81.6K` with **`205/205` exact tokens**; `138.1` vs. `88.2 t/s` @ `7.1K` with **`157/157` exact tokens**), sweeps DeepSWE Cohort 1 **`3/3` (`4,403/4,403`)** vs. `llama.cpp-head`'s `2/3`, saves **`-7.5 GiB` RAM (`26.5` vs. `34 GiB`)** via CPU-mmap PLE + 1-slot GDN replay, and unlocks **native `1M` lazy KV** (`179.8K` on `obsidian-linter` with `0` flushes — whereas `llama.cpp`'s `128K`-capped ref balloons past `40+ GiB` and swaps on 36–48 GB Macs).
+> - **vs. stock Ollama / bare `llama-server` (no draft):** Runs **`1.56×–1.61×` faster** on exact greedy parity (`126.3` vs. `78.6 t/s` @ `81.6K` with **`205/205` exact tokens**; `138.1` vs. `88.2 t/s` @ `7.1K` with **`157/157` exact tokens**), saves **`-7.5 GiB` RAM**, and unlocks **native `1M` lazy KV**.
+> - **vs. `llama.cpp-head` *with* DFlash-2 (`-md`, `128K` cap):** Honest trade-off today — `llama.cpp-head + DFlash-2` is still **`~6%` faster on `M=4` live decode** (`95.1` vs. `89.3 t/s`) and **`1.79×` faster on prefill** (`1,407` vs. `785 t/s`), while `qwen4-metal` v5 wins on **`-7.5 GiB` RAM (`26.5` vs. `34.0 GiB`)** via CPU-mmap PLE + 1-slot GDN replay, **native `1M` lazy KV** (`179.8K` on `obsidian-linter` with `0` flushes vs. `128K` cap), and **`3/3` (`4,403/4,403`)** vs. `2/3` on Cohort 1. *(Zero-barrier fused FP16 prefill + faster `M=4` verify are next on v6 to close the raw kernel gap too.)*
 > - **vs. [`muse-metal`](https://github.com/djkz/muse-metal) & [`erisinky`](https://github.com/djkz/erisinky):** This is the **long-context speedster** of the trio — staying flat-fast (`85–96 t/s` live, `126+ t/s` greedy) past `180K–210K+`, making it the go-to overall win for **medium tasks and rapid iteration loops**. Reach for `muse-metal` when deep reasoning on the hardest repos matters most (fewer tokens → same wall clock), and `erisinky` for instant-KV memory & multi-day conversational recall.
 
 > **Metal 4 Engines:** [`djkz/qwen4-metal`](https://github.com/djkz/qwen4-metal) (`3/3` C1, `89–139 t/s`, `26.5 GiB`) · [`djkz/muse-metal`](https://github.com/djkz/muse-metal) (`10/13` DeepSWE, `72–78 t/s`) · [`djkz/erisinky`](https://github.com/djkz/erisinky) (`90.2%` LongMemEval-S, instant `.zrk` KV) · [`djkz/inkarus`](https://github.com/djkz/inkarus) (harness)
 
-### Same-Machine M5 Max Speed Ladder vs. `llama.cpp-head` (`UD-Q4_K_XL` + DFlash-2 `K=3`)
+### Same-Machine M5 Max Speed Ladder (`UD-Q4_K_XL` + DFlash-2 `K=3`)
 
-| Engine Version | `M=4` Verify | C1 Score & Clock | Decode Avg / Parity vs. `llama-server` | Key Win |
-|---|---:|---:|---:|---|
-| **`llama.cpp-head` (frozen ref)** | `20.82 ms/rnd` | `2/3` · `39m 35s` *(128K cap)* | `95.1 t/s` live · `78.6 t/s` @ `82K` | Reference (`34 GiB` split, `128K` cap) |
-| **`qwen4-metal` v1** *(Pure Rust port)* | `34.7 ms/rnd` | — | `59–67 t/s` | `-10.73 GiB` GPU RAM (CPU-mmap PLE) |
-| **`qwen4-metal` v2** *(Metal 4 NA Grouped MoE + GQA-8 QSA)* | `26.10 ms/rnd` | **`3/3`** · `60m 07s` | `76.1 t/s` | `3.8×` prefill (`1,630 t/s`), `2.55×` turn-2 cache |
-| **`qwen4-metal` v3** *(Causal `b_eff=4` + `M=2..8` Dedup MoE)* | `19.05 ms` target | — *(133K A/B: `75.3 t/s`)* | `~80–86 t/s` | `-3.23 ms/round`, zero-spill `dot_exp_dev_c<1..4>` |
-| **`qwen4-metal` v4** *(`-356` barriers + `4×` `Q6_K` + fused HC/GDN/MoE)* | `16.32 ms` target | `2/3` · `49m 22s` | `87.4 t/s` live | `-10m 45s` vs v2, `0` cache flushes |
-| **`qwen4-metal` v5** *(1-slot GDN replay + single-CB DFlash-2 + `Q_GRP=4` QSA + `MTLResidencySet`)* | **`15.87 ms` target** (`10.76 ms` `M=1` = `92.9 t/s`!) | **`3/3`** (`4,403/4,403`) · `57m 20s` *(180K ctx)* | **`89.3 t/s` live** (`96.3` ofetch / `90.5` fastapi / `85.3` @ `180K`) · **`126.3 t/s` @ `82K` (`1.61×`!)** | **`-7.5 GiB` RAM (`26.5 GiB`)**, **`205/205` exact @ `82K`**, `0` flushes, **`3/3` clean sweep!** |
+| Engine Version | Round Latency (`M=4` / full) | Live Decode | C1 Score & Clock *(turns / gen tok)* | RAM / Ctx |
+|---|---:|---:|---:|---:|
+| **`llama-server` bare (no draft)** | `11.2–12.7 ms/tok` | `89.2 → 78.6 t/s` *(greedy @ 82K)* | — | `34 GiB` · `128K` |
+| **`llama.cpp-head` + DFlash-2** *(ref)* | `20.82 ms/rnd` | **`95.1 t/s`** *(prefill `1,407 t/s`)* | `2/3` · `39m 35s` *(177t / 184K)* | `34.0 GiB` · `128K` |
+| **`qwen4-metal` v1** *(Pure Rust port)* | `34.7 ms/rnd` | `59–67 t/s` | — | `~27 GiB` · `1M` |
+| **`qwen4-metal` v2** *(NA Grouped MoE + GQA-8 QSA)* | `26.10 ms/rnd` | `76.1 t/s` | **`3/3`** · `60m 07s` *(196t / 227K)* | `~27 GiB` · `1M` |
+| **`qwen4-metal` v3** *(Causal `b_eff=4` + Dedup MoE)* | `22.87 ms/rnd` | `~80–86 t/s` | — *(133K A/B: `75.3 t/s`)* | `~27 GiB` · `1M` |
+| **`qwen4-metal` v4** *(`-356` barriers + `4×` `Q6_K`)* | `~22.5 ms/rnd` (`16.32` target) | `87.4 t/s` | `2/3` · `49m 22s` *(early miss on 1 task)* | `~27 GiB` · `1M` |
+| **`qwen4-metal` v5** *(1-slot GDN + 1-CB DFlash + `Q_GRP=4` + ResidencySet)* | **`22.11 ms/rnd`** (`15.87` target / `10.76` `M=1`) | **`89.3 t/s`** (`126.3 t/s` greedy @ `82K` = **`1.61×` vs. bare**) | **`3/3`** (`4,403/4,403`) · **`57m 20s`** *(265t / 219K, 180K ctx)* | **`26.5 GiB` (`-7.5 GiB`) · `1M`** |
 
-> **Verified Parity & Clean Cohort 1 Sweep:** `6/6` `--selftest` (`max_diff = 0.000000` on scalar/batched, rollback, 3-round ping-pong GDN replay, and determinism), **`157/157` exact @ `7.1K` (`138.1 vs. 88.2 t/s`, `1.56×`)**, **`205/205` exact @ `81.6K` (`126.3 vs. 78.6 t/s`, `1.61×`)**, and **`3/3` (`4,403/4,403` = `100.00%`)** on DeepSWE Cohort 1 (`ofetch` `60/60` in `9m 10s` @ `96.3 t/s`, `fastapi` `3,177/3,177` in `18m 34s` @ `90.5 t/s`, `obsidian-linter` `1,166/1,166` up to `179.8K` ctx @ `85.3 t/s`, `0` cold flushes). Clean Cohort 2 & Cohort 3 holdouts are up next.
+> **Why C1 clock varies across rows:** Wall clock is dominated by agent trajectory length & Docker test turns (`v5` ran **265 turns / 219K gen tok** up to **`179.8K` ctx** on `obsidian-linter` vs. `llama.cpp`'s `177 turns / 184K gen tok` and `v4`'s `2/3` early miss). Comparing clean `3/3` solves, `v5` cut `v2` from `60m 07s → 57m 20s` (`76.1 → 89.3 t/s`, `+17.3%`) even with `+69` extra tool turns. Every version from `v1 → v5` strictly lowered `ms/rnd` (`34.7 → 26.10 → 22.87 → 22.5 → 22.11 ms/rnd`).
+> **Verified Parity:** `6/6` `--selftest` (`max_diff = 0.000000` on scalar/batched, rollback, 3-round ping-pong GDN replay, and determinism), **`157/157` exact @ `7.1K` (`138.1 vs. 88.2 t/s`, `1.56×` vs. bare)**, and **`205/205` exact @ `81.6K` (`126.3 vs. 78.6 t/s`, `1.61×` vs. bare)**. Clean Cohort 2 & Cohort 3 holdouts are running now.
 
 ---
 
