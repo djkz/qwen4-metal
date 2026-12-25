@@ -53,7 +53,6 @@ const KERNELS: &[&str] = &[
     "k_q4_gemm_mt_bf16",
     "k_q4_gemm_mt64_q8_0",
     "k_q4_gemm_mt64_bf16",
-    "k_q4_f32_to_f16",
     "k_q4_lm_mt_q6k",
     "k_q4_lm_q6k_m1", "k_q4_lm_q6k_m2", "k_q4_lm_q6k_m3", "k_q4_lm_q6k_m4",
     "k_q4_lm_q6k_m5", "k_q4_lm_q6k_m6", "k_q4_lm_q6k_m7", "k_q4_lm_q6k_m8",
@@ -67,6 +66,7 @@ const KERNELS: &[&str] = &[
     "k_q4_ple_gate",
     "k_q4_ple_conv_add",
     "k_q4_gdn_conv",
+    "k_q4_gdn_conv_prefill",
     "k_q4_gdn_recurrence",
     "k_q4_gdn_out_norm",
     "k_q4_qsa_qk_rope_kv",
@@ -97,26 +97,25 @@ const KERNELS: &[&str] = &[
 ];
 
 #[repr(C)] struct GemmArgs { w_lo: u32, w_hi: u32, row_bytes: u32, ty: u32, in_off: u32, out_off: u32, rows: u32, cols: u32, m_total: u32, inj_off: u32, hc_post: u32 }
-#[repr(C)] struct F32ToF16Args { in_off: u32, out_h_off: u32, n4: u32 }
 #[repr(C)] struct HcUpMixArgs { w_lo: u32, w_hi: u32, row_bytes: u32, in_lo_off: u32, xn_off: u32, out_off: u32 }
 #[repr(C)] struct EmbedArgs { emb_lo: u32, emb_hi: u32, row_bytes: u32, out_off: u32 }
 #[repr(C)] struct TapArgs { src_off: u32, tap_idx: u32, n_taps: u32 }
-#[repr(C)] struct HcNormArgs { in_off: u32, out_off: u32, w_off: u32, eps: f32 }
-#[repr(C)] struct HcLoArgs { src_off: u32, lo_off: u32, inj_off: u32, has_inj: u32 }
-#[repr(C)] struct HcMixOutArgs { xn_off: u32, gate_off: u32, out_off: u32 }
-#[repr(C)] struct HcCombNormArgs { res_off: u32, blk_off: u32, inj_off: u32, norm_out_off: u32, w_off: u32, do_norm: u32, eps: f32 }
-#[repr(C)] struct MoeReduceHcArgs { exp_out_off: u32, exp_inv_off: u32, exp_w_off: u32, shexp_out_off: u32, sh_val_off: u32, res_off: u32, inj_off: u32, norm_out_off: u32, w_off: u32, do_norm: u32, eps: f32 }
+#[repr(C)] struct HcNormArgs { in_off: u32, out_off: u32, out_h_off: u32, w_off: u32, eps: f32 }
+#[repr(C)] struct HcLoArgs { src_off: u32, lo_off: u32, lo_h_off: u32, inj_off: u32, has_inj: u32 }
+#[repr(C)] struct HcMixOutArgs { xn_off: u32, gate_off: u32, out_off: u32, out_h_off: u32 }
+#[repr(C)] struct HcCombNormArgs { res_off: u32, blk_off: u32, inj_off: u32, norm_out_off: u32, norm_out_h_off: u32, w_off: u32, do_norm: u32, eps: f32 }
+#[repr(C)] struct MoeReduceHcArgs { exp_out_off: u32, exp_inv_off: u32, exp_w_off: u32, shexp_out_off: u32, sh_val_off: u32, res_off: u32, inj_off: u32, norm_out_off: u32, norm_out_h_off: u32, w_off: u32, do_norm: u32, eps: f32 }
 #[repr(C)] struct PleGateArgs { res_off: u32, key_off: u32, val_off: u32, gated_off: u32, norm_off: u32, nk_off: u32, nq_off: u32, nc_off: u32, eps: f32 }
 #[repr(C)] struct PleConvArgs { res_off: u32, gated_off: u32, norm_off: u32, conv_w_off: u32, m_tokens: u32, read_slot: u32, save_snaps: u32 }
 #[repr(C)] struct GdnConvArgs { qkvz_off: u32, conv_out_off: u32, ba_off: u32, g_off: u32, b_off: u32, conv_w_off: u32, dt_off: u32, a_off: u32, layer_idx: u32, m_tokens: u32, read_slot: u32, save_snaps: u32, write_bank: u32 }
 #[repr(C)] struct GdnRecArgs { conv_out_off: u32, g_off: u32, b_off: u32, out_off: u32, layer_idx: u32, m_tokens: u32, replay_n: u32, save_snaps: u32, read_bank: u32, eps: f32 }
-#[repr(C)] struct GdnOutNormArgs { y_off: u32, qkvz_off: u32, w_off: u32, eps: f32 }
+#[repr(C)] struct GdnOutNormArgs { y_off: u32, y_h_off: u32, qkvz_off: u32, w_off: u32, layer_idx: u32, m_tokens: u32, read_slot: u32, save_conv: u32, eps: f32 }
 #[repr(C)] struct QsaQkArgs { qg_off: u32, k_off: u32, v_off: u32, q_out_off: u32, gate_out_off: u32, qn_off: u32, kn_off: u32, kv_off_lo: u32, kv_off_hi: u32, kv_cap: u32, pos0: u32, rope_theta: f32, eps: f32 }
 #[repr(C)] struct QsaIdxPrepArgs { iq_off: u32, ik_off: u32, iqn_off: u32, ikn_off: u32, idx_off_lo: u32, idx_off_hi: u32, max_ctx: u32, pos0: u32, m_tokens: u32, rope_theta: f32, eps: f32 }
 #[repr(C)] struct QsaPoolArgs { ikn_off: u32, idx_off_lo: u32, idx_off_hi: u32, max_ctx: u32, b_start: u32, rope_theta: f32, eps: f32 }
 #[repr(C)] struct QsaScoreArgs { iq_off: u32, scores_off: u32, idx_off_lo: u32, idx_off_hi: u32, max_ctx: u32, pos0: u32, n_pool: u32, m_tokens: u32 }
 #[repr(C)] struct QsaTopkArgs { scores_off: u32, n_pool: u32 }
-#[repr(C)] struct QsaSdpaArgs { q_off: u32, gate_off: u32, out_off: u32, scratch_off: u32, kv_off_lo: u32, kv_off_hi: u32, kv_cap: u32, pos0: u32, use_sparse: u32, n_sel_blks: u32, m_tokens: u32, union_off: u32, n_splits: u32, scale: f32 }
+#[repr(C)] struct QsaSdpaArgs { q_off: u32, gate_off: u32, out_off: u32, out_h_off: u32, scratch_off: u32, kv_off_lo: u32, kv_off_hi: u32, kv_cap: u32, pos0: u32, use_sparse: u32, n_sel_blks: u32, m_tokens: u32, union_off: u32, n_splits: u32, scale: f32 }
 #[repr(C)] struct RouterArgs { in_off: u32, router_off: u32, shgate_off: u32, sh_val_off: u32, exp_ids_off: u32, exp_w_off: u32, router_logits_off: u32, m_tokens: u32 }
 #[repr(C)] struct RouterGroupArgs { router_logits_off: u32, exp_ids_off: u32, exp_w_off: u32, exp_off_off: u32, exp_assign_off: u32, exp_inv_off: u32, m_tokens: u32 }
 #[repr(C)] struct MoeGateUpArgs { wg_lo: u32, wg_hi: u32, wg_row_bytes: u32, wg_ty: u32, wu_lo: u32, wu_hi: u32, wu_row_bytes: u32, wu_ty: u32, in_off: u32, exp_ids_off: u32, mid_off: u32 }
@@ -127,7 +126,7 @@ const KERNELS: &[&str] = &[
 #[repr(C)] struct MoeMtArgs { w_lo: u32, w_hi: u32, row_bytes: u32, rows: u32, cols: u32, in_h_off: u32, exp_off_off: u32, out_off: u32 }
 #[repr(C)] struct MoeDedupGateUpArgs { wg_lo: u32, wg_hi: u32, wg_row_bytes: u32, wg_ty: u32, wu_lo: u32, wu_hi: u32, wu_row_bytes: u32, wu_ty: u32, in_off: u32, exp_off_off: u32, exp_assign_off: u32, mid_off: u32 }
 #[repr(C)] struct MoeDedupDownArgs { wd_lo: u32, wd_hi: u32, wd_row_bytes: u32, wd_ty: u32, mid_off: u32, exp_off_off: u32, exp_out_off: u32 }
-#[repr(C)] struct SwigluArgs { gate_off: u32, up_off: u32, out_off: u32, n: u32 }
+#[repr(C)] struct SwigluArgs { gate_off: u32, up_off: u32, out_off: u32, out_h_off: u32, n: u32 }
 
 #[derive(Clone, Copy)]
 pub struct WRef { pub off: u64, pub row_bytes: u32, pub ty: u32, pub rows: u32, pub cols: u32 }
@@ -259,11 +258,17 @@ const A_MOE_G: u32      = A_MOE_XH + (MAX_BATCH * TOP_EXP * E / 2) as u32; // [M
 const A_MOE_U: u32      = A_MOE_G + (MAX_BATCH * TOP_EXP * FF_EXP) as u32; // [MAX_BATCH * 8 * FF_EXP] f32
 const A_MOE_MIDH: u32   = A_MOE_U + (MAX_BATCH * TOP_EXP * FF_EXP) as u32; // [MAX_BATCH * 8 * FF_EXP] half
 const A_EXP_OUT: u32    = A_MOE_MIDH + (MAX_BATCH * TOP_EXP * FF_EXP / 2) as u32; // [MAX_BATCH * 8 * E] f32
+// Dedicated FP16 shadow slabs written inside existing norm/mix epilogues (0 extra barriers, ~15 MiB total!)
+const A_HC_NORM_H: u32  = A_EXP_OUT + (MAX_BATCH * TOP_EXP * E) as u32;    // [MAX_BATCH * HC_DIM] half
+const A_HC_LO_H: u32    = A_HC_NORM_H + (MAX_BATCH * HC_DIM / 2) as u32;   // [MAX_BATCH * HC_LR] half
+const A_CUR_H: u32      = A_HC_LO_H + (MAX_BATCH * HC_LR / 2) as u32;      // [MAX_BATCH * E] half
+const A_MIX_OUT_H: u32  = A_CUR_H + (MAX_BATCH * E / 2) as u32;            // [MAX_BATCH * GDN_Z] half
+const A_SH_G_H: u32     = A_MIX_OUT_H + (MAX_BATCH * GDN_Z / 2) as u32;    // [MAX_BATCH * FF_EXP] half
+const A_PLE_EMB_H: u32  = A_SH_G_H + (MAX_BATCH * FF_EXP / 2) as u32;      // [MAX_BATCH * E] half
 // QSA Split-K scratch + Indexer score buffer (sized dynamically at end of arena!)
-const A_SDPA_SCR: u32   = A_EXP_OUT + (MAX_BATCH * TOP_EXP * E) as u32;  // [MAX_BATCH * 16 * 16 * 260]
+const A_SDPA_SCR: u32   = A_PLE_EMB_H + (MAX_BATCH * E / 2) as u32;        // [MAX_BATCH * 16 * 16 * 260]
 const A_IDX_SCORES: u32 = A_SDPA_SCR + (MAX_BATCH * QSA_NH * SPLITS * (QSA_HD + 4)) as u32;
 
-const A_GEMM_XH: u32    = A_MOE_XH; // Aliased 16 MiB half scratch for native FP16xFP16 dense matmul2d (zero extra RAM!)
 const A_QSA_UNION: u32  = A_EXP_OUT; // Aliased 32 MiB scratch for Q_GRP=4 QSA union table (6 MiB needed; dead during QSA!)
 const GDN_PEND_STRIDE: usize = GDN_CH + 2 * GDN_HV;
 
@@ -301,7 +306,6 @@ pub struct Qwen4Engine {
     p_gemm_bf16: Pso,
     p_gemm64_q8: Pso,
     p_gemm64_bf16: Pso,
-    p_f32_to_f16: Pso,
     p_lm_mt_q6k: Pso,
     p_lm_gemv_q6k: [Pso; 8],
     p_embed_hc: Pso,
@@ -314,6 +318,7 @@ pub struct Qwen4Engine {
     p_ple_gate: Pso,
     p_ple_conv_add: Pso,
     p_gdn_conv: Pso,
+    p_gdn_conv_prefill: Pso,
     p_gdn_rec: Pso,
     p_gdn_out_norm: Pso,
     p_qsa_qk: Pso,
@@ -541,7 +546,6 @@ impl Qwen4Engine {
         let p_gemm_bf16 = gpu.pso("k_q4_gemm_mt_bf16");
         let p_gemm64_q8 = gpu.pso("k_q4_gemm_mt64_q8_0");
         let p_gemm64_bf16 = gpu.pso("k_q4_gemm_mt64_bf16");
-        let p_f32_to_f16 = gpu.pso("k_q4_f32_to_f16");
         let p_lm_mt_q6k = gpu.pso("k_q4_lm_mt_q6k");
         let p_lm_gemv_q6k = std::array::from_fn(|k| gpu.pso(&format!("k_q4_lm_q6k_m{}", k + 1)));
         let p_embed_hc = gpu.pso("k_q4_embed_hc");
@@ -554,6 +558,7 @@ impl Qwen4Engine {
         let p_ple_gate = gpu.pso("k_q4_ple_gate");
         let p_ple_conv_add = gpu.pso("k_q4_ple_conv_add");
         let p_gdn_conv = gpu.pso("k_q4_gdn_conv");
+        let p_gdn_conv_prefill = gpu.pso("k_q4_gdn_conv_prefill");
         let p_gdn_rec = gpu.pso("k_q4_gdn_recurrence");
         let p_gdn_out_norm = gpu.pso("k_q4_gdn_out_norm");
         let p_qsa_qk = gpu.pso("k_q4_qsa_qk_rope_kv");
@@ -594,9 +599,10 @@ impl Qwen4Engine {
         let mut eng = Self {
             w_buf, pb_buf, a_buf, kv_buf, idx_kv_buf, sel_buf, ple_hist_buf, gdn_conv_buf, gdn_ssm_buf, gdn_pend_buf,
             logits_buf, toks_buf, tap_buf, gpu, shard1, shard2,
-            p_gemv, p_hc_up_mix, p_gemm_q8, p_gemm_bf16, p_gemm64_q8, p_gemm64_bf16, p_f32_to_f16, p_lm_mt_q6k, p_lm_gemv_q6k,
+            p_gemv, p_hc_up_mix,
+            p_gemm_q8, p_gemm_bf16, p_gemm64_q8, p_gemm64_bf16, p_lm_mt_q6k, p_lm_gemv_q6k,
             p_embed_hc, p_hc_tap, p_hc_norm, p_hc_lo_silu, p_hc_mix_out, p_hc_combine_norm, p_moe_reduce_hc_norm,
-            p_ple_gate, p_ple_conv_add, p_gdn_conv, p_gdn_rec, p_gdn_out_norm,
+            p_ple_gate, p_ple_conv_add, p_gdn_conv, p_gdn_conv_prefill, p_gdn_rec, p_gdn_out_norm,
             p_qsa_qk, p_qsa_idx_qk, p_qsa_idx_pool, p_qsa_idx_score, p_qsa_topk, p_qsa_sdpa_splitk, p_qsa_sdpa_reduce,
             p_qsa_union4, p_qsa_sdpa_prefill4,
             p_moe_router_dot, p_moe_router_gemm, p_moe_router_topk, p_moe_router_topk_group, p_moe_gate_up, p_moe_down,
@@ -759,49 +765,50 @@ impl Qwen4Engine {
                 }
             }
         }
-    }
-
-    #[inline]
-    fn convert_f32_to_f16(&self, enc: &Enc, in_off: u32, n_elems: usize) {
-        let n4 = n_elems / 4;
-        enc.pso(&self.p_f32_to_f16);
-        enc.bytes(&F32ToF16Args { in_off, out_h_off: A_GEMM_XH, n4: n4 as u32 }, 5);
-        enc.dispatch((n4.div_ceil(256), 1, 1), 256);
-        enc.barrier();
-    }
-
-    #[inline]
-    fn dispatch_gemm_pre(&self, enc: &Enc, w: WRef, in_off: u32, out_off: u32, m: usize) {
-        enc.bytes(&GemmArgs {
-            w_lo: w.lo(), w_hi: w.hi(), row_bytes: w.row_bytes, ty: w.ty,
-            in_off, out_off, rows: w.rows, cols: w.cols, m_total: m as u32,
-            inj_off: 0, hc_post: 0,
-        }, 5);
-        if m <= 8 {
-            enc.pso(&self.p_gemv[m - 1]);
-            enc.dispatch(((w.rows as usize).div_ceil(4), 1, 1), 128);
-        } else if m > 16 {
-            let pso = match w.ty {
-                T_Q8_0 => &self.p_gemm64_q8,
-                T_BF16 => &self.p_gemm64_bf16,
-                _ => panic!("unexpected dense gemm type {}", type_name(w.ty)),
-            };
-            enc.pso(pso);
-            enc.dispatch(((w.rows as usize).div_ceil(32), m.div_ceil(64), 1), 128);
-        } else {
-            let pso = match w.ty {
-                T_Q8_0 => &self.p_gemm_q8,
-                T_BF16 => &self.p_gemm_bf16,
-                _ => panic!("unexpected dense gemm type {}", type_name(w.ty)),
-            };
-            enc.pso(pso);
-            enc.dispatch(((w.rows as usize).div_ceil(32), m.div_ceil(16), 1), 128);
+        // For prefill (m > 8), write FP16 copy for zero-barrier native FP16xFP16 PLE matmul2d!
+        if tokens.len() > 8 {
+            let dst_h = unsafe { (self.a_buf.contents().as_ptr() as *mut u16).add((A_PLE_EMB_H as usize) * 2) };
+            let n_el = tokens.len() * E;
+            for k in 0..n_el {
+                unsafe { *dst_h.add(k) = f32_to_f16_bits(*dst.add(k)); }
+            }
         }
     }
 
     #[inline]
-    fn dispatch_gemm(&self, enc: &Enc, w: WRef, in_off: u32, out_off: u32, m: usize) {
-        self.dispatch_gemm_pre(enc, w, in_off, out_off, m);
+    fn dispatch_gemm_h(&self, enc: &Enc, w: WRef, in_off: u32, in_h_off: u32, out_off: u32, m: usize) {
+        if m <= 8 {
+            enc.bytes(&GemmArgs {
+                w_lo: w.lo(), w_hi: w.hi(), row_bytes: w.row_bytes, ty: w.ty,
+                in_off, out_off, rows: w.rows, cols: w.cols, m_total: m as u32,
+                inj_off: 0, hc_post: 0,
+            }, 5);
+            enc.pso(&self.p_gemv[m - 1]);
+            enc.dispatch(((w.rows as usize).div_ceil(4), 1, 1), 128);
+        } else {
+            enc.bytes(&GemmArgs {
+                w_lo: w.lo(), w_hi: w.hi(), row_bytes: w.row_bytes, ty: w.ty,
+                in_off: in_h_off, out_off, rows: w.rows, cols: w.cols, m_total: m as u32,
+                inj_off: 0, hc_post: 0,
+            }, 5);
+            if m > 16 {
+                let pso = match w.ty {
+                    T_Q8_0 => &self.p_gemm64_q8,
+                    T_BF16 => &self.p_gemm64_bf16,
+                    _ => panic!("unexpected dense gemm type {}", type_name(w.ty)),
+                };
+                enc.pso(pso);
+                enc.dispatch(((w.rows as usize).div_ceil(32), m.div_ceil(64), 1), 128);
+            } else {
+                let pso = match w.ty {
+                    T_Q8_0 => &self.p_gemm_q8,
+                    T_BF16 => &self.p_gemm_bf16,
+                    _ => panic!("unexpected dense gemm type {}", type_name(w.ty)),
+                };
+                enc.pso(pso);
+                enc.dispatch(((w.rows as usize).div_ceil(32), m.div_ceil(16), 1), 128);
+            }
+        }
     }
 
     #[inline]
@@ -822,9 +829,14 @@ impl Qwen4Engine {
     }
 
     fn encode_hc_mix(&self, enc: &Enc, norm_off: u32, down: WRef, up: WRef, has_inj: bool, skip_norm: bool, tap_idx: Option<u32>, m: usize) {
+        let write_h = m > 8;
         if !skip_norm {
             enc.pso(&self.p_hc_norm);
-            enc.bytes(&HcNormArgs { in_off: A_RES_HC, out_off: A_HC_NORM, w_off: norm_off, eps: self.rms_eps }, 5);
+            enc.bytes(&HcNormArgs {
+                in_off: A_RES_HC, out_off: A_HC_NORM,
+                out_h_off: if write_h { A_HC_NORM_H } else { 0 },
+                w_off: norm_off, eps: self.rms_eps,
+            }, 5);
             enc.dispatch((HC, m, 1), 256);
             if let Some(ti) = tap_idx {
                 enc.pso(&self.p_hc_tap);
@@ -861,7 +873,7 @@ impl Qwen4Engine {
             enc.dispatch((E / 4, 1, 1), 128);
             enc.barrier();
         } else {
-            self.dispatch_gemm(enc, down, A_HC_NORM, A_HC_LOINJ, m);
+            self.dispatch_gemm_h(enc, down, A_HC_NORM, A_HC_NORM_H, A_HC_LOINJ, m);
             if skip_norm {
                 if let Some(ti) = tap_idx {
                     enc.pso(&self.p_hc_tap);
@@ -872,15 +884,18 @@ impl Qwen4Engine {
             enc.barrier();
 
             enc.pso(&self.p_hc_lo_silu);
-            enc.bytes(&HcLoArgs { src_off: A_HC_LOINJ, lo_off: A_HC_LO, inj_off: A_HC_INJ, has_inj: u32::from(has_inj) }, 5);
+            enc.bytes(&HcLoArgs {
+                src_off: A_HC_LOINJ, lo_off: A_HC_LO, lo_h_off: A_HC_LO_H,
+                inj_off: A_HC_INJ, has_inj: u32::from(has_inj),
+            }, 5);
             enc.dispatch((m, 1, 1), 256);
             enc.barrier();
 
-            self.dispatch_gemm(enc, up, A_HC_LO, A_HC_GATE, m);
+            self.dispatch_gemm_h(enc, up, A_HC_LO, A_HC_LO_H, A_HC_GATE, m);
             enc.barrier();
 
             enc.pso(&self.p_hc_mix_out);
-            enc.bytes(&HcMixOutArgs { xn_off: A_HC_NORM, gate_off: A_HC_GATE, out_off: A_CUR }, 5);
+            enc.bytes(&HcMixOutArgs { xn_off: A_HC_NORM, gate_off: A_HC_GATE, out_off: A_CUR, out_h_off: A_CUR_H }, 5);
             enc.dispatch((m, 1, 1), 256);
             enc.barrier();
         }
@@ -954,8 +969,8 @@ impl Qwen4Engine {
 
             // Optional Layer-1 PLE
             if let Some(ple) = &l.ple {
-                self.dispatch_gemm_pre(&enc, ple.key, A_PLE_EMB, A_PLE_KEY, m);
-                self.dispatch_gemm_pre(&enc, ple.val, A_PLE_EMB, A_PLE_VAL, m);
+                self.dispatch_gemm_h(&enc, ple.key, A_PLE_EMB, A_PLE_EMB_H, A_PLE_KEY, m);
+                self.dispatch_gemm_h(&enc, ple.val, A_PLE_EMB, A_PLE_EMB_H, A_PLE_VAL, m);
                 enc.barrier();
 
                 enc.pso(&self.p_ple_gate);
@@ -982,21 +997,30 @@ impl Qwen4Engine {
             let tap_for_hc = if l.ple.is_none() { tap_idx } else { None };
             self.encode_hc_mix(&enc, l.hc_attn_norm_off, l.hc_attn_down_inj, l.hc_attn_up, true, skip_attn_norm, tap_for_hc, m);
 
+            let write_h = m > 8;
             // Token Mixer: Gated DeltaNet OR QSA Sparse Attention
             match &l.mixer {
                 Mixer::Gdn { gdn_idx, wqkv_z, w_ba, w_out, conv_w_off, dt_off, a_off, norm_off } => {
-                    self.dispatch_gemm_pre(&enc, *wqkv_z, A_CUR, A_QKVZ, m);
-                    self.dispatch_gemm_pre(&enc, *w_ba, A_CUR, A_BA, m);
+                    self.dispatch_gemm_h(&enc, *wqkv_z, A_CUR, A_CUR_H, A_QKVZ, m);
+                    self.dispatch_gemm_h(&enc, *w_ba, A_CUR, A_CUR_H, A_BA, m);
                     enc.barrier();
 
-                    enc.pso(&self.p_gdn_conv);
-                    enc.bytes(&GdnConvArgs {
+                    let gdn_ca = GdnConvArgs {
                         qkvz_off: A_QKVZ, conv_out_off: A_CONV_OUT, ba_off: A_BA,
                         g_off: A_GDN_G, b_off: A_GDN_B,
                         conv_w_off: *conv_w_off, dt_off: *dt_off, a_off: *a_off,
                         layer_idx: *gdn_idx, m_tokens: m as u32, read_slot, save_snaps, write_bank,
-                    }, 5);
-                    enc.dispatch((GDN_CH / 256, 1, 1), 256);
+                    };
+                    let par_conv = m > 8 && save_snaps == 0;
+                    if par_conv {
+                        enc.pso(&self.p_gdn_conv_prefill);
+                        enc.bytes(&gdn_ca, 5);
+                        enc.dispatch((GDN_CH / 256, m.div_ceil(16), 1), 256);
+                    } else {
+                        enc.pso(&self.p_gdn_conv);
+                        enc.bytes(&gdn_ca, 5);
+                        enc.dispatch((GDN_CH / 256, 1, 1), 256);
+                    }
                     enc.barrier();
 
                     enc.pso(&self.p_gdn_rec);
@@ -1009,19 +1033,24 @@ impl Qwen4Engine {
                     enc.barrier();
 
                     enc.pso(&self.p_gdn_out_norm);
-                    enc.bytes(&GdnOutNormArgs { y_off: A_MIX_OUT, qkvz_off: A_QKVZ, w_off: *norm_off, eps: self.rms_eps }, 5);
+                    enc.bytes(&GdnOutNormArgs {
+                        y_off: A_MIX_OUT, y_h_off: if write_h { A_MIX_OUT_H } else { 0 },
+                        qkvz_off: A_QKVZ, w_off: *norm_off,
+                        layer_idx: *gdn_idx, m_tokens: m as u32, read_slot, save_conv: u32::from(par_conv),
+                        eps: self.rms_eps,
+                    }, 5);
                     enc.dispatch((GDN_HV, m, 1), GDN_HD);
                     enc.barrier();
 
-                    self.dispatch_gemm(&enc, *w_out, A_MIX_OUT, A_BLK_OUT, m);
+                    self.dispatch_gemm_h(&enc, *w_out, A_MIX_OUT, A_MIX_OUT_H, A_BLK_OUT, m);
                     enc.barrier();
                 }
                 Mixer::Qsa { kv_off_halves, idx_off_halves, wq, wk, wv, wo, qn_off, kn_off, idx_q, idx_k, idx_qn_off, idx_kn_off } => {
-                    self.dispatch_gemm_pre(&enc, *wq, A_CUR, A_QKVZ, m);
-                    self.dispatch_gemm_pre(&enc, *wk, A_CUR, A_QSA_K, m);
-                    self.dispatch_gemm_pre(&enc, *wv, A_CUR, A_QSA_V, m);
-                    self.dispatch_gemm_pre(&enc, *idx_q, A_CUR, A_IDX_Q, m);
-                    self.dispatch_gemm_pre(&enc, *idx_k, A_CUR, A_IDX_K, m);
+                    self.dispatch_gemm_h(&enc, *wq, A_CUR, A_CUR_H, A_QKVZ, m);
+                    self.dispatch_gemm_h(&enc, *wk, A_CUR, A_CUR_H, A_QSA_K, m);
+                    self.dispatch_gemm_h(&enc, *wv, A_CUR, A_CUR_H, A_QSA_V, m);
+                    self.dispatch_gemm_h(&enc, *idx_q, A_CUR, A_CUR_H, A_IDX_Q, m);
+                    self.dispatch_gemm_h(&enc, *idx_k, A_CUR, A_CUR_H, A_IDX_K, m);
                     enc.barrier();
 
                     // QK-Norm + IMRoPE + KV store AND Indexer raw-k store + q_idx norm/IMRoPE concurrently!
@@ -1087,11 +1116,12 @@ impl Qwen4Engine {
                     // and the chunk does not straddle the exact pos=2048 dense->sparse transition.
                     let uniform_dense = !use_sparse;
                     let uniform_sparse = use_sparse && ((self.pos + 1) / KPOOL > TOP_BLK);
+                    let out_h_off = if write_h { A_MIX_OUT_H } else { 0 };
                     if m > 8 && (uniform_dense || uniform_sparse) {
                         let pre_splits = 4u32;
                         let n_grp = m.div_ceil(4);
                         let sa = QsaSdpaArgs {
-                            q_off: q_out_off, gate_off: gate_out_off, out_off: A_MIX_OUT, scratch_off: A_SDPA_SCR,
+                            q_off: q_out_off, gate_off: gate_out_off, out_off: A_MIX_OUT, out_h_off, scratch_off: A_SDPA_SCR,
                             kv_off_lo: *kv_off_halves as u32, kv_off_hi: (*kv_off_halves >> 32) as u32,
                             kv_cap: self.max_ctx as u32, pos0: self.pos as u32,
                             use_sparse: u32::from(uniform_sparse), n_sel_blks: n_pool.min(TOP_BLK) as u32,
@@ -1114,7 +1144,7 @@ impl Qwen4Engine {
                         enc.barrier();
                     } else {
                         let sa = QsaSdpaArgs {
-                            q_off: q_out_off, gate_off: gate_out_off, out_off: A_MIX_OUT, scratch_off: A_SDPA_SCR,
+                            q_off: q_out_off, gate_off: gate_out_off, out_off: A_MIX_OUT, out_h_off, scratch_off: A_SDPA_SCR,
                             kv_off_lo: *kv_off_halves as u32, kv_off_hi: (*kv_off_halves >> 32) as u32,
                             kv_cap: self.max_ctx as u32, pos0: self.pos as u32,
                             use_sparse: u32::from(use_sparse), n_sel_blks: n_pool.min(TOP_BLK) as u32,
@@ -1131,7 +1161,7 @@ impl Qwen4Engine {
                         enc.barrier();
                     }
 
-                    self.dispatch_gemm(&enc, *wo, A_MIX_OUT, A_BLK_OUT, m);
+                    self.dispatch_gemm_h(&enc, *wo, A_MIX_OUT, A_MIX_OUT_H, A_BLK_OUT, m);
                     enc.barrier();
                 }
             }
@@ -1140,7 +1170,8 @@ impl Qwen4Engine {
             enc.pso(&self.p_hc_combine_norm);
             enc.bytes(&HcCombNormArgs {
                 res_off: A_RES_HC, blk_off: A_BLK_OUT, inj_off: A_HC_INJ,
-                norm_out_off: A_HC_NORM, w_off: l.hc_ffn_norm_off, do_norm: 1, eps: self.rms_eps,
+                norm_out_off: A_HC_NORM, norm_out_h_off: if write_h { A_HC_NORM_H } else { 0 },
+                w_off: l.hc_ffn_norm_off, do_norm: 1, eps: self.rms_eps,
             }, 5);
             enc.dispatch((HC, m, 1), 256);
             enc.barrier();
@@ -1163,8 +1194,8 @@ impl Qwen4Engine {
                 enc.bytes(&ra, 5);
                 enc.dispatch_2d((N_EXP / 32, m.div_ceil(16), 1), (16, 8, 1));
             }
-            self.dispatch_gemm_pre(&enc, l.ffn_gate_sh, A_CUR, A_SH_G, m);
-            self.dispatch_gemm_pre(&enc, l.ffn_up_sh, A_CUR, A_SH_U, m);
+            self.dispatch_gemm_h(&enc, l.ffn_gate_sh, A_CUR, A_CUR_H, A_SH_G, m);
+            self.dispatch_gemm_h(&enc, l.ffn_up_sh, A_CUR, A_CUR_H, A_SH_U, m);
             enc.barrier();
 
             // Pre-compute next HC RMSNorm target to fuse into MoE combine epilogue!
@@ -1181,12 +1212,14 @@ impl Qwen4Engine {
             };
 
             let n_sh = m * FF_EXP;
+            let sh_h_off = if write_h { A_SH_G_H } else { 0 };
+            let next_h_off = if write_h { A_HC_NORM_H } else { 0 };
             if m == 1 {
                 enc.pso(&self.p_moe_router_topk);
                 enc.bytes(&ra, 5);
                 enc.dispatch((m, 1, 1), 32);
                 enc.pso(&self.p_swiglu);
-                enc.bytes(&SwigluArgs { gate_off: A_SH_G, up_off: A_SH_U, out_off: A_SH_G, n: n_sh as u32 }, 5);
+                enc.bytes(&SwigluArgs { gate_off: A_SH_G, up_off: A_SH_U, out_off: A_SH_G, out_h_off: 0, n: n_sh as u32 }, 5);
                 enc.dispatch((n_sh.div_ceil(256), 1, 1), 256);
                 enc.barrier();
 
@@ -1198,7 +1231,7 @@ impl Qwen4Engine {
                     in_off: A_CUR, exp_ids_off: A_EXP_IDS, mid_off: A_MOE_MID,
                 }, 5);
                 enc.dispatch((FF_EXP / 4, TOP_EXP, m), 128);
-                self.dispatch_gemm(&enc, l.ffn_down_sh, A_SH_G, A_SH_OUT, m);
+                self.dispatch_gemm_h(&enc, l.ffn_down_sh, A_SH_G, 0, A_SH_OUT, m);
                 enc.barrier();
 
                 // Vectorized MoE Down + weighted sum + shared expert add
@@ -1215,7 +1248,7 @@ impl Qwen4Engine {
                 enc.pso(&self.p_hc_combine_norm);
                 enc.bytes(&HcCombNormArgs {
                     res_off: A_RES_HC, blk_off: A_BLK_OUT, inj_off: A_HC_INJ,
-                    norm_out_off: A_HC_NORM, w_off: next_norm_off, do_norm: next_do_norm, eps: self.rms_eps,
+                    norm_out_off: A_HC_NORM, norm_out_h_off: 0, w_off: next_norm_off, do_norm: next_do_norm, eps: self.rms_eps,
                 }, 5);
                 enc.dispatch((HC, m, 1), 256);
                 enc.barrier();
@@ -1230,7 +1263,7 @@ impl Qwen4Engine {
                     }, 5);
                     enc.dispatch((1, 1, 1), 256);
                     enc.pso(&self.p_swiglu);
-                    enc.bytes(&SwigluArgs { gate_off: A_SH_G, up_off: A_SH_U, out_off: A_SH_G, n: n_sh as u32 }, 5);
+                    enc.bytes(&SwigluArgs { gate_off: A_SH_G, up_off: A_SH_U, out_off: A_SH_G, out_h_off: sh_h_off, n: n_sh as u32 }, 5);
                     enc.dispatch((n_sh.div_ceil(256), 1, 1), 256);
                     enc.barrier();
                 } else {
@@ -1238,7 +1271,7 @@ impl Qwen4Engine {
                     enc.bytes(&ra, 5);
                     enc.dispatch((m, 1, 1), 32);
                     enc.pso(&self.p_swiglu);
-                    enc.bytes(&SwigluArgs { gate_off: A_SH_G, up_off: A_SH_U, out_off: A_SH_G, n: n_sh as u32 }, 5);
+                    enc.bytes(&SwigluArgs { gate_off: A_SH_G, up_off: A_SH_U, out_off: A_SH_G, out_h_off: sh_h_off, n: n_sh as u32 }, 5);
                     enc.dispatch((n_sh.div_ceil(256), 1, 1), 256);
                     enc.barrier();
 
@@ -1260,7 +1293,7 @@ impl Qwen4Engine {
                     in_off: A_CUR, exp_off_off: A_EXP_OFF, exp_assign_off: A_EXP_ASG, mid_off: A_MOE_MID,
                 }, 5);
                 enc.dispatch((FF_EXP / 4, max_act, 1), 128);
-                self.dispatch_gemm_pre(&enc, l.ffn_down_sh, A_SH_G, A_SH_OUT, m);
+                self.dispatch_gemm_h(&enc, l.ffn_down_sh, A_SH_G, sh_h_off, A_SH_OUT, m);
                 enc.barrier();
 
                 // Zero-spill NR=1 Dedup MoE Down (full 40-core MLP!)
@@ -1278,7 +1311,7 @@ impl Qwen4Engine {
                     exp_out_off: A_EXP_OUT, exp_inv_off: A_EXP_INV, exp_w_off: A_EXP_W,
                     shexp_out_off: A_SH_OUT, sh_val_off: A_SH_VAL,
                     res_off: A_RES_HC, inj_off: A_HC_INJ,
-                    norm_out_off: A_HC_NORM, w_off: next_norm_off, do_norm: next_do_norm, eps: self.rms_eps,
+                    norm_out_off: A_HC_NORM, norm_out_h_off: next_h_off, w_off: next_norm_off, do_norm: next_do_norm, eps: self.rms_eps,
                 }, 5);
                 enc.dispatch((HC, m, 1), 256);
                 enc.barrier();
@@ -1289,7 +1322,7 @@ impl Qwen4Engine {
                 enc.bytes(&ra, 5);
                 enc.dispatch((m, 1, 1), 32);
                 enc.pso(&self.p_swiglu);
-                enc.bytes(&SwigluArgs { gate_off: A_SH_G, up_off: A_SH_U, out_off: A_SH_G, n: n_sh as u32 }, 5);
+                enc.bytes(&SwigluArgs { gate_off: A_SH_G, up_off: A_SH_U, out_off: A_SH_G, out_h_off: sh_h_off, n: n_sh as u32 }, 5);
                 enc.dispatch((n_sh.div_ceil(256), 1, 1), 256);
                 enc.barrier();
 
@@ -1299,7 +1332,7 @@ impl Qwen4Engine {
                     exp_inv_off: A_EXP_INV, m_tokens: m as u32,
                 }, 5);
                 enc.dispatch((1, 1, 1), 256);
-                self.dispatch_gemm(&enc, l.ffn_down_sh, A_SH_G, A_SH_OUT, m);
+                self.dispatch_gemm_h(&enc, l.ffn_down_sh, A_SH_G, sh_h_off, A_SH_OUT, m);
                 enc.barrier();
 
                 let total_slots = m * TOP_EXP;
@@ -1327,7 +1360,7 @@ impl Qwen4Engine {
                     exp_out_off: A_EXP_OUT, exp_inv_off: A_EXP_INV, exp_w_off: A_EXP_W,
                     shexp_out_off: A_SH_OUT, sh_val_off: A_SH_VAL,
                     res_off: A_RES_HC, inj_off: A_HC_INJ,
-                    norm_out_off: A_HC_NORM, w_off: next_norm_off, do_norm: next_do_norm, eps: self.rms_eps,
+                    norm_out_off: A_HC_NORM, norm_out_h_off: next_h_off, w_off: next_norm_off, do_norm: next_do_norm, eps: self.rms_eps,
                 }, 5);
                 enc.dispatch((HC, m, 1), 256);
                 enc.barrier();
@@ -1336,10 +1369,10 @@ impl Qwen4Engine {
         // Final HC Head Mixer (= output_norm, norm already pre-fused by Layer 39!) + Q6_K LM Head
         if logits_mode > 0 {
             self.encode_hc_mix(&enc, self.hc_head_norm_off, self.hc_head_down, self.hc_head_up, false, true, None, m);
-            let (in_off, m_out) = if logits_mode == 2 {
-                (A_CUR, m)
+            let (in_off, in_h_off, m_out) = if logits_mode == 2 {
+                (A_CUR, A_CUR_H, m)
             } else {
-                (A_CUR + ((m - 1) * E) as u32, 1)
+                (A_CUR + ((m - 1) * E) as u32, A_CUR_H + ((m - 1) * E / 2) as u32, 1)
             };
             if m_out <= 8 {
                 let rows_per_tg = if m_out <= 4 { 8 } else { 4 };
@@ -1353,7 +1386,7 @@ impl Qwen4Engine {
             } else {
                 enc.bytes(&GemmArgs {
                     w_lo: self.out_w.lo(), w_hi: self.out_w.hi(), row_bytes: self.out_w.row_bytes, ty: self.out_w.ty,
-                    in_off, out_off: 0, rows: self.out_w.rows, cols: self.out_w.cols, m_total: m_out as u32,
+                    in_off: in_h_off, out_off: 0, rows: self.out_w.rows, cols: self.out_w.cols, m_total: m_out as u32,
                     inj_off: 0, hc_post: 0,
                 }, 5);
                 enc.pso(&self.p_lm_mt_q6k);
@@ -1425,6 +1458,35 @@ impl Qwen4Engine {
         idx.truncate(k);
         idx.sort_by(|a, b| b.1.total_cmp(&a.1));
         idx
+    }
+}
+
+#[inline]
+fn f32_to_f16_bits(x: f32) -> u16 {
+    let bits = x.to_bits();
+    let sign = ((bits >> 16) & 0x8000) as u16;
+    let exp = ((bits >> 23) & 0xFF) as i32;
+    let mant = bits & 0x7FFFFF;
+    if exp == 0xFF {
+        return sign | 0x7C00 | if mant != 0 { 0x0200 } else { 0 };
+    }
+    let e = exp - 127 + 15;
+    if e >= 31 {
+        return sign | 0x7BFF; // saturate finite to max f16
+    }
+    if e <= 0 {
+        if e < -10 { return sign; }
+        let sh = (14 - e) as u32; // 14..=24
+        let full = mant | 0x800000;
+        let odd = (full >> sh) & 1;
+        return sign | ((full + (1u32 << (sh - 1)) - 1 + odd) >> sh) as u16;
+    }
+    let odd = (mant >> 13) & 1;
+    let rounded = (mant + 0x0FFF + odd) >> 13;
+    if rounded == 0x400 {
+        if e + 1 >= 31 { sign | 0x7BFF } else { sign | (((e + 1) as u16) << 10) }
+    } else {
+        sign | ((e as u16) << 10) | (rounded as u16)
     }
 }
 

@@ -64,6 +64,19 @@ impl Gpu {
     pub fn new(src: &str, kernels: &[&str]) -> Gpu {
         let dev = MTLCreateSystemDefaultDevice().expect("no Metal device");
         let queue = dev.newCommandQueue().expect("queue");
+        Self::from_dev_queue(dev, queue, src, kernels)
+    }
+
+    pub fn with_shared_queue(parent: &Gpu, src: &str, kernels: &[&str]) -> Gpu {
+        Self::from_dev_queue(parent.dev.clone(), parent.queue.clone(), src, kernels)
+    }
+
+    fn from_dev_queue(
+        dev: Retained<ProtocolObject<dyn MTLDevice>>,
+        queue: Retained<ProtocolObject<dyn MTLCommandQueue>>,
+        src: &str,
+        kernels: &[&str],
+    ) -> Gpu {
         let opts = MTLCompileOptions::new();
         opts.setMathMode(MTLMathMode::Fast);
         opts.setLanguageVersion(MTLLanguageVersion::Version4_0);

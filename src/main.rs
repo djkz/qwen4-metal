@@ -56,7 +56,7 @@ fn main() {
     }
     if serve_mode {
         let df = draft_path.map(|dp| {
-            let d = DFlash2::load(&dp, eng.n_vocab).expect("load dflash2");
+            let d = DFlash2::load(&dp, eng.n_vocab, Some(&eng.gpu)).expect("load dflash2");
             assert_eq!(d.target_layers.as_slice(), &engine::DFLASH_TAPS, "DFlash2 target_layers mismatch");
             d
         });
@@ -65,7 +65,7 @@ fn main() {
     }
 
     if let Some(dp) = draft_path {
-        let mut df = DFlash2::load(&dp, eng.n_vocab).expect("load dflash2");
+        let mut df = DFlash2::load(&dp, eng.n_vocab, Some(&eng.gpu)).expect("load dflash2");
         assert_eq!(df.target_layers.as_slice(), &engine::DFLASH_TAPS, "DFlash2 target_layers mismatch");
 
         let bare_ref = if spec_parity {

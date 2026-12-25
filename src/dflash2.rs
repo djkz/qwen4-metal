@@ -189,7 +189,7 @@ pub struct DFlash2 {
 }
 
 impl DFlash2 {
-    pub fn load(path: &str, target_n_vocab: usize) -> std::io::Result<Self> {
+    pub fn load(path: &str, target_n_vocab: usize, shared_gpu: Option<&Gpu>) -> std::io::Result<Self> {
         let t0 = Instant::now();
         let gguf = Gguf::open(path)?;
         let n_layer = gguf.u("dflash.block_count") as usize;
@@ -303,7 +303,10 @@ impl DFlash2 {
         let total_floats = (sdpa_scr + (block_size * nh * 8 * 132) as u32) as usize;
         let arena = Arena { h, norm, dyn_c, conv, q, k, v, sdpa, tmp, ffg, ffu, gate, sdpa_scr, total_floats };
 
-        let gpu = Gpu::new(DF_KERNEL_SRC, DF_KERNELS);
+        let gpu = match shared_gpu {
+            Some(parent) => Gpu::with_shared_queue(parent, DF_KERNEL_SRC, DF_KERNELS),
+            None => Gpu::new(DF_KERNEL_SRC, DF_KERNELS),
+        };
         let w_buf = gpu.buffer_nocopy(gguf.map, gguf.map_len);
         let pb_buf = gpu.buffer_with(&pb);
         let a_buf = gpu.buffer(arena.total_floats * 4);
