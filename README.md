@@ -1,4 +1,4 @@
-# qwen4-metal · Pick this for speed past 100K
+# qwen4-metal · Qwen4-35B-A3B (Rust + Metal 4)
 
 **82.1 t/s @ 133K (`+1.19 ms` flat `0→160K`) · `-7 GiB` RAM vs. `llama.cpp` · 3/3 DeepSWE v2/v3 · 1M KV**
 
@@ -11,7 +11,7 @@
 
 `🟩` Pass · `🟨` >=80% near-miss · `🟥` <80%/abort · `·` unrun · *ofetch, fastapi, obsidian, textual, prom, dynamo, bandit, happydom, httpx*
 
-> **Which engine should I pick?** **Accuracy:** [`djkz/muse-metal`](https://github.com/djkz/muse-metal) (`7/9` DeepSWE, `70–78 t/s`) · **Speed @ 100K+:** [`djkz/qwen4-metal`](https://github.com/djkz/qwen4-metal) (`82–90 t/s` flat) · **KV Memory:** [`djkz/erisinky`](https://github.com/djkz/erisinky) (`90.2%` LongMemEval-S) · **Harness:** [`djkz/inkarus`](https://github.com/djkz/inkarus)
+> **Metal 4 Engines:** [`djkz/muse-metal`](https://github.com/djkz/muse-metal) (`7/9` DeepSWE, `70–78 t/s`) · [`djkz/qwen4-metal`](https://github.com/djkz/qwen4-metal) (`82–90 t/s` @ 133K+) · [`djkz/erisinky`](https://github.com/djkz/erisinky) (`90.2%` LongMemEval-S) · [`djkz/inkarus`](https://github.com/djkz/inkarus) (harness)
 
 ### Same-Machine M5 Max Speed Ladder vs. `llama.cpp-head` (`UD-Q4_K_XL` + DFlash-2 `K=3`)
 
