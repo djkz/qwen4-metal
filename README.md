@@ -5,7 +5,6 @@
 | Engine | DeepSWE (9 repos) | Score | Avg / Peak Speed | RAM |
 |---|---|---:|---:|---:|
 | **`qwen4-metal` v4** *(this repo)* | 🟩 🟥 🟥 🟥 🟨 🟩 · · · | 2/6 *(v2: 3/3)* | **82 / 106 t/s** (flat 210K) | **27 GiB** |
-| `llama.cpp-head` *(same `UD-Q4_K_XL`)* | 🟩 🟨 🟩 · · · · · · | 2/3 | 95.1 / 100 t/s | 34 GiB |
 | [`muse-metal` v4](https://github.com/djkz/muse-metal) | 🟩 🟨 🟩 🟩 🟩 🟨 🟩 🟩 🟩 | **7/9** | 70 / 78 t/s (1.92×) | 25 GiB |
 | [`erisinky` 4L](https://github.com/djkz/erisinky) *(bare)* | 🟩 🟥 🟥 · · · 🟨 🟨 · | 1/5 | 66 / 117 t/s | 25 GiB |
 
