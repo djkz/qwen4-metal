@@ -291,6 +291,38 @@ fn run_selftest(eng: &mut Qwen4Engine) {
     }
     println!("[PASS] 2. O(1) Circular-Ring Speculative Rollback (acc_k=0,1,3,5,8): max_diff={max_rb:.6}");
 
+    // 2b. Back-to-back spec_verify ping-pong GDN rs_replay check (3 consecutive spec_verify rounds!)
+    {
+        let d1 = [1101u32, 1102, 1103, 1104];
+        let d2 = [1201u32, 1202, 1203, 1204];
+        let d3 = [1301u32, 1302, 1303, 1304];
+        let mut clean = prompt.clone();
+        clean.extend_from_slice(&d1[..2]);
+        clean.extend_from_slice(&d2[..3]);
+        clean.extend_from_slice(&d3[..1]);
+        clean.push(next_tok);
+        eng.reset();
+        eng.prefill(&clean, 8);
+        let clean_l = eng.logits().to_vec();
+
+        eng.reset();
+        eng.prefill(&prompt, 8);
+        let p0 = eng.pos;
+        eng.forward_batch_opts(&d1, 2, false, true);
+        eng.commit_spec(p0, 2, &d1[..2]);
+        let p1 = eng.pos;
+        eng.forward_batch_opts(&d2, 2, false, true);
+        eng.commit_spec(p1, 3, &d2[..3]);
+        let p2 = eng.pos;
+        eng.forward_batch_opts(&d3, 2, false, true);
+        eng.commit_spec(p2, 1, &d3[..1]);
+        eng.forward_token(next_tok, true);
+        let spec_l = eng.logits().to_vec();
+        let d_pp = max_abs_diff(&clean_l, &spec_l);
+        assert_eq!(argmax_vec(&clean_l), argmax_vec(&spec_l), "back-to-back spec_verify ping-pong mismatch (max_d={d_pp})");
+        println!("[PASS] 2b. Back-to-back 3-round GDN rs_replay ping-pong parity: max_diff={d_pp:.6}");
+    }
+
     // 3. Astra Before-GO: QSA sparse transition crossing pos=2048 (`pos0=2040, M=12` -> M>8 Metal 4 matmul2d + tail boundary!)
     //    AND repeated PLE determinism check!
     {
@@ -314,6 +346,25 @@ fn run_selftest(eng: &mut Qwen4Engine) {
         let d_cross = max_abs_diff(&ref_last, &batch_last);
         assert_eq!(argmax_vec(&ref_last), argmax_vec(&batch_last), "QSA 2040+12 crossing argmax mismatch (max_d={d_cross})");
         println!("[PASS] 3. QSA pos=2040+M=12 boundary crossing + M=64 Metal 4 prefill parity: max_diff={d_cross:.5} (argmax exact!)");
+
+        // 3b. Post-2048 uniform sparse Q_GRP=4 union + prefill4 parity (`pos=2052, M=16` vs scalar M=1!)
+        let sparse16: Vec<u32> = (0..16).map(|k| 3000 + k * 7).collect();
+        let mut ref_sp = Vec::new();
+        eng.reset();
+        eng.prefill(&pre2040, 64);
+        eng.forward_batch(&cross12, 0, false);
+        for (idx, &tok) in sparse16.iter().enumerate() {
+            eng.forward_batch(&[tok], u8::from(idx + 1 == sparse16.len()), false);
+            if idx + 1 == sparse16.len() { ref_sp = eng.logits().to_vec(); }
+        }
+        eng.reset();
+        eng.prefill(&pre2040, 64);
+        eng.forward_batch(&cross12, 0, false);
+        eng.forward_batch(&sparse16, 1, false);
+        let batch_sp = eng.logits().to_vec();
+        let d_sp = max_abs_diff(&ref_sp, &batch_sp);
+        assert_eq!(argmax_vec(&ref_sp), argmax_vec(&batch_sp), "QSA sparse Q_GRP=4 mismatch (max_d={d_sp})");
+        println!("[PASS] 3b. Post-2048 sparse Q_GRP=4 union+prefill4 parity (M=16 vs M=1): max_diff={d_sp:.5} (argmax exact!)");
 
         // Repeated PLE determinism (run 2x identically -> 0.000000 diff!)
         eng.reset();

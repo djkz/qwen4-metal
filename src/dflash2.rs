@@ -26,6 +26,8 @@ const DF_KERNELS: &[&str] = &[
     "k_df_gemm_tap_bf16",
     "k_df_gemv_m1", "k_df_gemv_m2", "k_df_gemv_m3", "k_df_gemv_m4",
     "k_df_gemv_m5", "k_df_gemv_m6", "k_df_gemv_m7", "k_df_gemv_m8",
+    "k_df_gemv_tap_m1", "k_df_gemv_tap_m2", "k_df_gemv_tap_m3", "k_df_gemv_tap_m4",
+    "k_df_gemv_tap_m5", "k_df_gemv_tap_m6", "k_df_gemv_tap_m7", "k_df_gemv_tap_m8",
     "k_df_conv",
     "k_df_inject_kv",
     "k_df_qk_rope",
@@ -110,7 +112,7 @@ pub struct DraftCheckpoint {
     pub injected_pos: usize,
     pub max_written_pos: usize,
     pub min_valid_pos: usize,
-    kv_bytes: Vec<u8>,
+    kv_buf: Option<Buf>,
 }
 
 pub struct DFlash2 {
@@ -135,6 +137,7 @@ pub struct DFlash2 {
     p_tap_q4k: Pso,
     p_tap_bf16: Pso,
     p_gemv: [Pso; 8],
+    p_gemv_tap: [Pso; 8],
     p_conv: Pso,
     p_inject_kv: Pso,
     p_qk_rope: Pso,
@@ -311,6 +314,7 @@ impl DFlash2 {
         let toks_buf = gpu.buffer(block_size * 4);
         let topk_ids_buf = gpu.buffer(n_draft * selector_top_k * 4);
         let topk_vals_buf = gpu.buffer(n_draft * selector_top_k * 4);
+        gpu.set_resident(&[&w_buf, &pb_buf, &a_buf, &kv_buf, &logits_buf, &toks_buf, &topk_ids_buf, &topk_vals_buf]);
 
         let p_embed = gpu.pso("k_df_embed");
         let p_rmsnorm = gpu.pso("k_df_rmsnorm");
@@ -321,6 +325,7 @@ impl DFlash2 {
         let p_tap_q4k = gpu.pso("k_df_gemm_tap_q4k");
         let p_tap_bf16 = gpu.pso("k_df_gemm_tap_bf16");
         let p_gemv = std::array::from_fn(|k| gpu.pso(&format!("k_df_gemv_m{}", k + 1)));
+        let p_gemv_tap = std::array::from_fn(|k| gpu.pso(&format!("k_df_gemv_tap_m{}", k + 1)));
         let p_conv = gpu.pso("k_df_conv");
         let p_inject_kv = gpu.pso("k_df_inject_kv");
         let p_qk_rope = gpu.pso("k_df_qk_rope");
@@ -346,7 +351,7 @@ impl DFlash2 {
 
         Ok(Self {
             w_buf, pb_buf, a_buf, kv_buf, logits_buf, toks_buf, topk_ids_buf, topk_vals_buf, gpu, gguf,
-            p_embed, p_rmsnorm, p_gemm_q8, p_gemm_q4k, p_gemm_bf16, p_tap_q8, p_tap_q4k, p_tap_bf16, p_gemv,
+            p_embed, p_rmsnorm, p_gemm_q8, p_gemm_q4k, p_gemm_bf16, p_tap_q8, p_tap_q4k, p_tap_bf16, p_gemv, p_gemv_tap,
             p_conv, p_inject_kv, p_qk_rope, p_sdpa_splitk, p_sdpa_reduce, p_swiglu, p_lm_q8, p_lm_q4k, p_lm_q6k, p_lm_bf16, p_lm_q6k_gemv, p_softcap, p_topk,
             arena, layers, fc, enc_norm_off, out_norm_off, sel_hidden, sel_prev, sel_next,
             n_layer, e, ff, nh, nkv, hd, swa, swa_cap, block_size, conv_kernel, conv_group,
@@ -383,10 +388,8 @@ impl DFlash2 {
 
     pub fn save_checkpoint(&self, ckpt: &mut DraftCheckpoint) {
         let len = self.kv_buf.length();
-        ckpt.kv_bytes.resize(len, 0);
-        unsafe {
-            std::ptr::copy_nonoverlapping(self.kv_buf.contents().as_ptr() as *const u8, ckpt.kv_bytes.as_mut_ptr(), len);
-        }
+        let dst = ckpt.kv_buf.get_or_insert_with(|| self.gpu.buffer(len));
+        self.gpu.blit_copies(&[(&self.kv_buf, 0, dst, 0, len)], "dflash2_save_ckpt");
         ckpt.injected_pos = self.injected_pos;
         ckpt.max_written_pos = self.max_written_pos;
         ckpt.min_valid_pos = self.min_valid_pos;
@@ -394,10 +397,8 @@ impl DFlash2 {
 
     pub fn restore_checkpoint(&mut self, ckpt: &DraftCheckpoint) {
         let len = self.kv_buf.length();
-        assert_eq!(ckpt.kv_bytes.len(), len);
-        unsafe {
-            std::ptr::copy_nonoverlapping(ckpt.kv_bytes.as_ptr(), self.kv_buf.contents().as_ptr() as *mut u8, len);
-        }
+        let src = ckpt.kv_buf.as_ref().expect("empty draft checkpoint");
+        self.gpu.blit_copies(&[(src, 0, &self.kv_buf, 0, len)], "dflash2_restore_ckpt");
         self.injected_pos = ckpt.injected_pos;
         self.max_written_pos = ckpt.max_written_pos;
         self.min_valid_pos = ckpt.min_valid_pos;
@@ -409,8 +410,8 @@ impl DFlash2 {
             w_lo: w.lo(), w_hi: w.hi(), row_bytes: w.row_bytes, ty: w.ty,
             in_off, out_off, rows: w.rows, cols: w.cols, m_total: m as u32,
         }, 5);
-        if !from_tap && m <= 8 && (w.ty == T_Q8_0 || (w.ty == T_BF16 && (w.cols & 3) == 0)) {
-            enc.pso(&self.p_gemv[m - 1]);
+        if m <= 8 && (w.ty == T_Q8_0 || (w.ty == T_BF16 && (w.cols & 3) == 0)) {
+            enc.pso(if from_tap { &self.p_gemv_tap[m - 1] } else { &self.p_gemv[m - 1] });
             enc.dispatch(((w.rows as usize).div_ceil(4), 1, 1), 128);
             return;
         }
@@ -423,21 +424,11 @@ impl DFlash2 {
         enc.dispatch(((w.rows as usize).div_ceil(32), m.div_ceil(16), 1), 128);
     }
 
-    /// Inject `n_tokens` (`1..=512`) committed target features from `tap_buf` at logical positions `pos0 .. pos0 + n_tokens`.
-    pub fn inject(&mut self, tap_buf: &Buf, pos0: usize, n_tokens: usize) {
-        assert!(n_tokens >= 1 && n_tokens <= 512);
-        assert_eq!(pos0, self.injected_pos, "DFlash2 inject pos0={pos0} != expected {}", self.injected_pos);
-
-        let cb = self.gpu.cmd();
-        let enc = Enc::new(&cb);
-        enc.buf(&self.w_buf, 0, 0);
-        enc.buf(&self.pb_buf, 0, 1);
-        enc.buf(&self.a_buf, 0, 2);
-        enc.buf(&self.kv_buf, 0, 3);
+    #[inline]
+    fn encode_inject(&self, enc: &Enc, tap_buf: &Buf, pos0: usize, n_tokens: usize) {
         enc.buf(tap_buf, 0, 8);
-
         // 1. fc.weight @ tap_buf -> A.tmp, then enc.output_norm -> A.norm (inp_g)
-        self.dispatch_gemm(&enc, true, self.fc, 0, self.arena.tmp, n_tokens);
+        self.dispatch_gemm(enc, true, self.fc, 0, self.arena.tmp, n_tokens);
         enc.barrier();
 
         enc.pso(&self.p_rmsnorm);
@@ -450,8 +441,8 @@ impl DFlash2 {
 
         // 2. Per-layer wk, wv -> k_norm + NeoX RoPE -> store to draft SWA KV ring
         for l in &self.layers {
-            self.dispatch_gemm(&enc, false, l.wk, self.arena.norm, self.arena.k, n_tokens);
-            self.dispatch_gemm(&enc, false, l.wv, self.arena.norm, self.arena.v, n_tokens);
+            self.dispatch_gemm(enc, false, l.wk, self.arena.norm, self.arena.k, n_tokens);
+            self.dispatch_gemm(enc, false, l.wv, self.arena.norm, self.arena.v, n_tokens);
             enc.barrier();
 
             enc.pso(&self.p_inject_kv);
@@ -465,7 +456,20 @@ impl DFlash2 {
             enc.dispatch((self.nkv, n_tokens, 1), self.hd);
             enc.barrier();
         }
+    }
 
+    /// Inject `n_tokens` (`1..=512`) committed target features from `tap_buf` at logical positions `pos0 .. pos0 + n_tokens`.
+    pub fn inject(&mut self, tap_buf: &Buf, pos0: usize, n_tokens: usize) {
+        assert!(n_tokens >= 1 && n_tokens <= 512);
+        assert_eq!(pos0, self.injected_pos, "DFlash2 inject pos0={pos0} != expected {}", self.injected_pos);
+
+        let cb = self.gpu.cmd();
+        let enc = Enc::new(&cb);
+        enc.buf(&self.w_buf, 0, 0);
+        enc.buf(&self.pb_buf, 0, 1);
+        enc.buf(&self.a_buf, 0, 2);
+        enc.buf(&self.kv_buf, 0, 3);
+        self.encode_inject(&enc, tap_buf, pos0, n_tokens);
         enc.end();
         cb.commit();
         wait_ok(&cb, "dflash2_inject");
@@ -475,7 +479,7 @@ impl DFlash2 {
 
     /// Draft `block_size - 1` tokens starting at `pos0 + 1` given anchor `id_last` at `pos0`.
     /// Does NOT mutate draft KV cache (block K/V lives only in scratch arena `a_buf`).
-    pub fn draft(&self, target_w_buf: &Buf, target_emb: WRef, target_out_w: WRef, id_last: u32, pos0: usize) -> Vec<u32> {
+    pub fn draft(&mut self, target_w_buf: &Buf, target_emb: WRef, target_out_w: WRef, id_last: u32, pos0: usize) -> Vec<u32> {
         self.draft_sampled(target_w_buf, target_emb, target_out_w, id_last, pos0, 0.0, &mut 0u64)
             .into_iter()
             .map(|(t, _)| t)
@@ -483,7 +487,7 @@ impl DFlash2 {
     }
 
     pub fn draft_sampled(
-        &self,
+        &mut self,
         target_w_buf: &Buf,
         target_emb: WRef,
         target_out_w: WRef,
@@ -496,7 +500,7 @@ impl DFlash2 {
     }
 
     pub fn draft_with_probs(
-        &self,
+        &mut self,
         target_w_buf: &Buf,
         target_emb: WRef,
         target_out_w: WRef,
@@ -508,9 +512,8 @@ impl DFlash2 {
         self.draft_with_probs_k(target_w_buf, target_emb, target_out_w, id_last, pos0, temp, rng, self.block_size - 1)
     }
 
-    /// Draft up to `max_draft` tokens (bit-exact shrink to `b = max_draft + 1` when `causal == true`!).
     pub fn draft_with_probs_k(
-        &self,
+        &mut self,
         target_w_buf: &Buf,
         target_emb: WRef,
         target_out_w: WRef,
@@ -520,7 +523,30 @@ impl DFlash2 {
         rng: &mut u64,
         max_draft: usize,
     ) -> (Vec<(u32, Vec<(u32, f32)>)>, Vec<f32>) {
-        assert_eq!(pos0, self.injected_pos, "DFlash2 draft pos0={pos0} != injected_pos {}", self.injected_pos);
+        self.draft_with_probs_k_ex(target_w_buf, target_emb, target_out_w, id_last, pos0, temp, rng, max_draft, None)
+    }
+
+    /// Draft up to `max_draft` tokens, optionally fusing pending `inject(tap_buf, ip0, in_n)` into the
+    /// exact same Metal command buffer (cuts 3 -> 2 CBs/round!).
+    pub fn draft_with_probs_k_ex(
+        &mut self,
+        target_w_buf: &Buf,
+        target_emb: WRef,
+        target_out_w: WRef,
+        id_last: u32,
+        pos0: usize,
+        temp: f32,
+        rng: &mut u64,
+        max_draft: usize,
+        pending_inject: Option<(&Buf, usize, usize)>,
+    ) -> (Vec<(u32, Vec<(u32, f32)>)>, Vec<f32>) {
+        if let Some((_, ip0, in_n)) = pending_inject {
+            assert!(in_n >= 1 && in_n <= 512);
+            assert_eq!(ip0, self.injected_pos, "DFlash2 fused inject ip0={ip0} != {}", self.injected_pos);
+            assert_eq!(ip0 + in_n, pos0, "DFlash2 fused inject end != draft pos0");
+        } else {
+            assert_eq!(pos0, self.injected_pos, "DFlash2 draft pos0={pos0} != injected_pos {}", self.injected_pos);
+        }
         assert!((id_last as usize) < self.n_vocab);
         let n_draft = if self.causal {
             max_draft.clamp(1, self.block_size - 1)
@@ -548,6 +574,12 @@ impl DFlash2 {
         enc.buf(target_w_buf, 0, 7);
         enc.buf(&self.topk_ids_buf, 0, 9);
         enc.buf(&self.topk_vals_buf, 0, 10);
+
+        if let Some((tap_buf, ip0, in_n)) = pending_inject {
+            self.encode_inject(&enc, tap_buf, ip0, in_n);
+            self.injected_pos += in_n;
+            self.max_written_pos = self.max_written_pos.max(self.injected_pos);
+        }
 
         // 1. Raw target embeddings for [id_last, MASK, ..., MASK] (NO RMSNorm!)
         enc.pso(&self.p_embed);
@@ -695,8 +727,9 @@ impl DFlash2 {
             m_out: n_draft as u32, logit_scale: self.logit_scale, softcap: pre_softcap,
         }, 5);
         if target_out_w.ty == T_Q6_K && n_draft <= 7 {
+            let rows_per_tg = if n_draft <= 4 { 8 } else { 4 };
             enc.pso(&self.p_lm_q6k_gemv[n_draft - 1]);
-            enc.dispatch(((target_out_w.rows as usize).div_ceil(4), 1, 1), 128);
+            enc.dispatch(((target_out_w.rows as usize).div_ceil(rows_per_tg), 1, 1), 128);
         } else {
             let lm_pso = match target_out_w.ty {
                 T_Q8_0 => &self.p_lm_q8,

@@ -53,6 +53,7 @@ const KERNELS: &[&str] = &[
     "k_q4_gemm_mt_bf16",
     "k_q4_gemm_mt64_q8_0",
     "k_q4_gemm_mt64_bf16",
+    "k_q4_f32_to_f16",
     "k_q4_lm_mt_q6k",
     "k_q4_lm_q6k_m1", "k_q4_lm_q6k_m2", "k_q4_lm_q6k_m3", "k_q4_lm_q6k_m4",
     "k_q4_lm_q6k_m5", "k_q4_lm_q6k_m6", "k_q4_lm_q6k_m7", "k_q4_lm_q6k_m8",
@@ -75,7 +76,11 @@ const KERNELS: &[&str] = &[
     "k_q4_qsa_topk_blocks",
     "k_q4_qsa_sdpa_splitk",
     "k_q4_qsa_sdpa_reduce",
-    "k_q4_moe_router_dot",
+    "k_q4_qsa_union4",
+    "k_q4_qsa_sdpa_prefill4",
+    "k_q4_moe_router_dot_m1", "k_q4_moe_router_dot_m2", "k_q4_moe_router_dot_m3", "k_q4_moe_router_dot_m4",
+    "k_q4_moe_router_dot_m5", "k_q4_moe_router_dot_m6", "k_q4_moe_router_dot_m7", "k_q4_moe_router_dot_m8",
+    "k_q4_moe_router_gemm",
     "k_q4_moe_router_topk",
     "k_q4_moe_router_topk_group",
     "k_q4_moe_gate_up",
@@ -92,6 +97,7 @@ const KERNELS: &[&str] = &[
 ];
 
 #[repr(C)] struct GemmArgs { w_lo: u32, w_hi: u32, row_bytes: u32, ty: u32, in_off: u32, out_off: u32, rows: u32, cols: u32, m_total: u32, inj_off: u32, hc_post: u32 }
+#[repr(C)] struct F32ToF16Args { in_off: u32, out_h_off: u32, n4: u32 }
 #[repr(C)] struct HcUpMixArgs { w_lo: u32, w_hi: u32, row_bytes: u32, in_lo_off: u32, xn_off: u32, out_off: u32 }
 #[repr(C)] struct EmbedArgs { emb_lo: u32, emb_hi: u32, row_bytes: u32, out_off: u32 }
 #[repr(C)] struct TapArgs { src_off: u32, tap_idx: u32, n_taps: u32 }
@@ -102,16 +108,16 @@ const KERNELS: &[&str] = &[
 #[repr(C)] struct MoeReduceHcArgs { exp_out_off: u32, exp_inv_off: u32, exp_w_off: u32, shexp_out_off: u32, sh_val_off: u32, res_off: u32, inj_off: u32, norm_out_off: u32, w_off: u32, do_norm: u32, eps: f32 }
 #[repr(C)] struct PleGateArgs { res_off: u32, key_off: u32, val_off: u32, gated_off: u32, norm_off: u32, nk_off: u32, nq_off: u32, nc_off: u32, eps: f32 }
 #[repr(C)] struct PleConvArgs { res_off: u32, gated_off: u32, norm_off: u32, conv_w_off: u32, m_tokens: u32, read_slot: u32, save_snaps: u32 }
-#[repr(C)] struct GdnConvArgs { qkvz_off: u32, conv_out_off: u32, ba_off: u32, g_off: u32, b_off: u32, conv_w_off: u32, dt_off: u32, a_off: u32, layer_idx: u32, m_tokens: u32, read_slot: u32, save_snaps: u32 }
-#[repr(C)] struct GdnRecArgs { conv_out_off: u32, g_off: u32, b_off: u32, out_off: u32, layer_idx: u32, m_tokens: u32, read_slot: u32, save_snaps: u32, eps: f32 }
+#[repr(C)] struct GdnConvArgs { qkvz_off: u32, conv_out_off: u32, ba_off: u32, g_off: u32, b_off: u32, conv_w_off: u32, dt_off: u32, a_off: u32, layer_idx: u32, m_tokens: u32, read_slot: u32, save_snaps: u32, write_bank: u32 }
+#[repr(C)] struct GdnRecArgs { conv_out_off: u32, g_off: u32, b_off: u32, out_off: u32, layer_idx: u32, m_tokens: u32, replay_n: u32, save_snaps: u32, read_bank: u32, eps: f32 }
 #[repr(C)] struct GdnOutNormArgs { y_off: u32, qkvz_off: u32, w_off: u32, eps: f32 }
 #[repr(C)] struct QsaQkArgs { qg_off: u32, k_off: u32, v_off: u32, q_out_off: u32, gate_out_off: u32, qn_off: u32, kn_off: u32, kv_off_lo: u32, kv_off_hi: u32, kv_cap: u32, pos0: u32, rope_theta: f32, eps: f32 }
 #[repr(C)] struct QsaIdxPrepArgs { iq_off: u32, ik_off: u32, iqn_off: u32, ikn_off: u32, idx_off_lo: u32, idx_off_hi: u32, max_ctx: u32, pos0: u32, m_tokens: u32, rope_theta: f32, eps: f32 }
 #[repr(C)] struct QsaPoolArgs { ikn_off: u32, idx_off_lo: u32, idx_off_hi: u32, max_ctx: u32, b_start: u32, rope_theta: f32, eps: f32 }
 #[repr(C)] struct QsaScoreArgs { iq_off: u32, scores_off: u32, idx_off_lo: u32, idx_off_hi: u32, max_ctx: u32, pos0: u32, n_pool: u32, m_tokens: u32 }
 #[repr(C)] struct QsaTopkArgs { scores_off: u32, n_pool: u32 }
-#[repr(C)] struct QsaSdpaArgs { q_off: u32, gate_off: u32, out_off: u32, scratch_off: u32, kv_off_lo: u32, kv_off_hi: u32, kv_cap: u32, pos0: u32, use_sparse: u32, n_sel_blks: u32, scale: f32 }
-#[repr(C)] struct RouterArgs { in_off: u32, router_off: u32, shgate_off: u32, sh_val_off: u32, exp_ids_off: u32, exp_w_off: u32, router_logits_off: u32 }
+#[repr(C)] struct QsaSdpaArgs { q_off: u32, gate_off: u32, out_off: u32, scratch_off: u32, kv_off_lo: u32, kv_off_hi: u32, kv_cap: u32, pos0: u32, use_sparse: u32, n_sel_blks: u32, m_tokens: u32, union_off: u32, n_splits: u32, scale: f32 }
+#[repr(C)] struct RouterArgs { in_off: u32, router_off: u32, shgate_off: u32, sh_val_off: u32, exp_ids_off: u32, exp_w_off: u32, router_logits_off: u32, m_tokens: u32 }
 #[repr(C)] struct RouterGroupArgs { router_logits_off: u32, exp_ids_off: u32, exp_w_off: u32, exp_off_off: u32, exp_assign_off: u32, exp_inv_off: u32, m_tokens: u32 }
 #[repr(C)] struct MoeGateUpArgs { wg_lo: u32, wg_hi: u32, wg_row_bytes: u32, wg_ty: u32, wu_lo: u32, wu_hi: u32, wu_row_bytes: u32, wu_ty: u32, in_off: u32, exp_ids_off: u32, mid_off: u32 }
 #[repr(C)] struct MoeDownArgs { wd_lo: u32, wd_hi: u32, wd_row_bytes: u32, wd_ty: u32, mid_off: u32, exp_ids_off: u32, exp_w_off: u32, shexp_out_off: u32, sh_val_off: u32, out_off: u32 }
@@ -257,13 +263,17 @@ const A_EXP_OUT: u32    = A_MOE_MIDH + (MAX_BATCH * TOP_EXP * FF_EXP / 2) as u32
 const A_SDPA_SCR: u32   = A_EXP_OUT + (MAX_BATCH * TOP_EXP * E) as u32;  // [MAX_BATCH * 16 * 16 * 260]
 const A_IDX_SCORES: u32 = A_SDPA_SCR + (MAX_BATCH * QSA_NH * SPLITS * (QSA_HD + 4)) as u32;
 
+const A_GEMM_XH: u32    = A_MOE_XH; // Aliased 16 MiB half scratch for native FP16xFP16 dense matmul2d (zero extra RAM!)
+const A_QSA_UNION: u32  = A_EXP_OUT; // Aliased 32 MiB scratch for Q_GRP=4 QSA union table (6 MiB needed; dead during QSA!)
+const GDN_PEND_STRIDE: usize = GDN_CH + 2 * GDN_HV;
+
 #[derive(Default)]
 pub struct PromptCheckpoint {
     pub pos: usize,
     pub token_history: Vec<u32>,
-    ple_hist: Vec<f32>,
-    gdn_conv: Vec<f32>,
-    gdn_ssm: Vec<f32>,
+    ple_hist: Option<Buf>,
+    gdn_conv: Option<Buf>,
+    gdn_ssm: Option<Buf>,
 }
 
 pub struct Qwen4Engine {
@@ -277,6 +287,7 @@ pub struct Qwen4Engine {
     ple_hist_buf: Buf,
     gdn_conv_buf: Buf,
     gdn_ssm_buf: Buf,
+    gdn_pend_buf: Buf,
     logits_buf: Buf,
     toks_buf: Buf,
     pub tap_buf: Buf,
@@ -290,6 +301,7 @@ pub struct Qwen4Engine {
     p_gemm_bf16: Pso,
     p_gemm64_q8: Pso,
     p_gemm64_bf16: Pso,
+    p_f32_to_f16: Pso,
     p_lm_mt_q6k: Pso,
     p_lm_gemv_q6k: [Pso; 8],
     p_embed_hc: Pso,
@@ -311,7 +323,10 @@ pub struct Qwen4Engine {
     p_qsa_topk: Pso,
     p_qsa_sdpa_splitk: Pso,
     p_qsa_sdpa_reduce: Pso,
-    p_moe_router_dot: Pso,
+    p_qsa_union4: Pso,
+    p_qsa_sdpa_prefill4: Pso,
+    p_moe_router_dot: [Pso; 8],
+    p_moe_router_gemm: Pso,
     p_moe_router_topk: Pso,
     p_moe_router_topk_group: Pso,
     p_moe_gate_up: Pso,
@@ -338,6 +353,8 @@ pub struct Qwen4Engine {
     pub max_ctx: usize,
     pub pos: usize,
     active_slot: usize,
+    pending_gdn_replay: usize,
+    pend_bank: u32,
     valid_logits: usize,
     valid_taps: usize,
     token_history: Vec<u32>,
@@ -351,6 +368,7 @@ impl Qwen4Engine {
         let t0 = Instant::now();
         let shard1 = Gguf::open(shard1_path)?;
         let shard2 = Gguf::open(shard2_path)?;
+        shard2.advise_random();
         let max_ctx = shard1.u("qwen4exp.context_length") as usize;
 
         let n_layer_all = shard1.u("qwen4exp.block_count") as usize;
@@ -502,11 +520,20 @@ impl Qwen4Engine {
         let ple_hist_buf = gpu.buffer(ple_hist_bytes);
         let gdn_conv_bytes = N_GDN * GDN_SNAP * 3 * GDN_CH * 4;
         let gdn_conv_buf = gpu.buffer(gdn_conv_bytes);
-        let gdn_ssm_bytes = N_GDN * GDN_SNAP * GDN_HV * GDN_HD * GDN_HD * 4;
+        // 1-Slot GDN SSM (60 MiB vs 540 MiB -> -472 MiB net!) + 2-bank ping-pong pending replay buffer (15.12 MiB)
+        let gdn_ssm_bytes = N_GDN * GDN_HV * GDN_HD * GDN_HD * 4;
         let gdn_ssm_buf = gpu.buffer(gdn_ssm_bytes);
+        let gdn_pend_bytes = 2 * N_GDN * MAX_VERIFY * GDN_PEND_STRIDE * 4;
+        let gdn_pend_buf = gpu.buffer(gdn_pend_bytes);
         let logits_buf = gpu.buffer(MAX_VERIFY * n_vocab * 4);
         let toks_buf = gpu.buffer(MAX_BATCH * 4);
         let tap_buf = gpu.buffer(DFLASH_TAPS.len() * MAX_BATCH * E * 4);
+
+        // Pin ONLY fixed resident buffers into MTLResidencySet (NEVER lazy 23.1 GiB kv_buf / idx_kv_buf!)
+        gpu.set_resident(&[
+            &w_buf, &pb_buf, &a_buf, &sel_buf, &ple_hist_buf,
+            &gdn_conv_buf, &gdn_ssm_buf, &gdn_pend_buf, &logits_buf, &toks_buf, &tap_buf,
+        ]);
 
         let p_gemv = std::array::from_fn(|k| gpu.pso(&format!("k_q4_gemv_m{}", k + 1)));
         let p_hc_up_mix = std::array::from_fn(|k| gpu.pso(&format!("k_q4_hc_up_mix_m{}", k + 1)));
@@ -514,6 +541,7 @@ impl Qwen4Engine {
         let p_gemm_bf16 = gpu.pso("k_q4_gemm_mt_bf16");
         let p_gemm64_q8 = gpu.pso("k_q4_gemm_mt64_q8_0");
         let p_gemm64_bf16 = gpu.pso("k_q4_gemm_mt64_bf16");
+        let p_f32_to_f16 = gpu.pso("k_q4_f32_to_f16");
         let p_lm_mt_q6k = gpu.pso("k_q4_lm_mt_q6k");
         let p_lm_gemv_q6k = std::array::from_fn(|k| gpu.pso(&format!("k_q4_lm_q6k_m{}", k + 1)));
         let p_embed_hc = gpu.pso("k_q4_embed_hc");
@@ -535,7 +563,10 @@ impl Qwen4Engine {
         let p_qsa_topk = gpu.pso("k_q4_qsa_topk_blocks");
         let p_qsa_sdpa_splitk = gpu.pso("k_q4_qsa_sdpa_splitk");
         let p_qsa_sdpa_reduce = gpu.pso("k_q4_qsa_sdpa_reduce");
-        let p_moe_router_dot = gpu.pso("k_q4_moe_router_dot");
+        let p_qsa_union4 = gpu.pso("k_q4_qsa_union4");
+        let p_qsa_sdpa_prefill4 = gpu.pso("k_q4_qsa_sdpa_prefill4");
+        let p_moe_router_dot = std::array::from_fn(|k| gpu.pso(&format!("k_q4_moe_router_dot_m{}", k + 1)));
+        let p_moe_router_gemm = gpu.pso("k_q4_moe_router_gemm");
         let p_moe_router_topk = gpu.pso("k_q4_moe_router_topk");
         let p_moe_router_topk_group = gpu.pso("k_q4_moe_router_topk_group");
         let p_moe_gate_up = gpu.pso("k_q4_moe_gate_up");
@@ -550,9 +581,9 @@ impl Qwen4Engine {
         let p_moe_down_dedup = gpu.pso("k_q4_moe_down_dedup");
         let p_swiglu = gpu.pso("k_q4_swiglu");
 
-        let gpu_state_mb = (kv_bytes + idx_bytes + ple_hist_bytes + gdn_conv_bytes + gdn_ssm_bytes + pb.len()) as f64 / (1024.0 * 1024.0);
+        let gpu_state_mb = (kv_bytes + idx_bytes + ple_hist_bytes + gdn_conv_bytes + gdn_ssm_bytes + gdn_pend_bytes + pb.len()) as f64 / (1024.0 * 1024.0);
         eprintln!(
-            "[qwen4-metal] loaded Shard1={:.2}GiB (GPU mmap) + Shard2={:.2}GiB (CPU-only PLE!) | 40L (30 GDN + 10 QSA) | state+KV={:.1}MiB @ ctx={} in {:.1}ms",
+            "[qwen4-metal] loaded Shard1={:.2}GiB (GPU mmap+ResidencySet) + Shard2={:.2}GiB (CPU PLE!) | 40L (30 GDN 1-slot + 10 QSA) | state+KV={:.1}MiB @ ctx={} in {:.1}ms",
             shard1.file_len as f64 / (1024.0 * 1024.0 * 1024.0),
             shard2.file_len as f64 / (1024.0 * 1024.0 * 1024.0),
             gpu_state_mb,
@@ -561,16 +592,17 @@ impl Qwen4Engine {
         );
 
         let mut eng = Self {
-            w_buf, pb_buf, a_buf, kv_buf, idx_kv_buf, sel_buf, ple_hist_buf, gdn_conv_buf, gdn_ssm_buf,
+            w_buf, pb_buf, a_buf, kv_buf, idx_kv_buf, sel_buf, ple_hist_buf, gdn_conv_buf, gdn_ssm_buf, gdn_pend_buf,
             logits_buf, toks_buf, tap_buf, gpu, shard1, shard2,
-            p_gemv, p_hc_up_mix, p_gemm_q8, p_gemm_bf16, p_gemm64_q8, p_gemm64_bf16, p_lm_mt_q6k, p_lm_gemv_q6k,
+            p_gemv, p_hc_up_mix, p_gemm_q8, p_gemm_bf16, p_gemm64_q8, p_gemm64_bf16, p_f32_to_f16, p_lm_mt_q6k, p_lm_gemv_q6k,
             p_embed_hc, p_hc_tap, p_hc_norm, p_hc_lo_silu, p_hc_mix_out, p_hc_combine_norm, p_moe_reduce_hc_norm,
             p_ple_gate, p_ple_conv_add, p_gdn_conv, p_gdn_rec, p_gdn_out_norm,
             p_qsa_qk, p_qsa_idx_qk, p_qsa_idx_pool, p_qsa_idx_score, p_qsa_topk, p_qsa_sdpa_splitk, p_qsa_sdpa_reduce,
-            p_moe_router_dot, p_moe_router_topk, p_moe_router_topk_group, p_moe_gate_up, p_moe_down,
+            p_qsa_union4, p_qsa_sdpa_prefill4,
+            p_moe_router_dot, p_moe_router_gemm, p_moe_router_topk, p_moe_router_topk_group, p_moe_gate_up, p_moe_down,
             p_moe_group, p_moe_gather_in, p_moe_swiglu_h, p_moe_mt_q4k, p_moe_mt_q5k, p_moe_mt_q6k, p_moe_gate_up_dedup, p_moe_down_dedup, p_swiglu,
             layers, ple_cfg, emb, out_w, hc_head_norm_off, hc_head_down, hc_head_up,
-            n_vocab, max_ctx, pos: 0, active_slot: 0, valid_logits: 0, valid_taps: 0,
+            n_vocab, max_ctx, pos: 0, active_slot: 0, pending_gdn_replay: 0, pend_bank: 0, valid_logits: 0, valid_taps: 0,
             token_history: Vec::new(), rms_eps, rope_theta,
         };
         eng.reset();
@@ -580,6 +612,8 @@ impl Qwen4Engine {
     pub fn reset(&mut self) {
         self.pos = 0;
         self.active_slot = 0;
+        self.pending_gdn_replay = 0;
+        self.pend_bank = 0;
         self.valid_logits = 0;
         self.valid_taps = 0;
         self.token_history.clear();
@@ -587,70 +621,93 @@ impl Qwen4Engine {
             std::ptr::write_bytes(self.ple_hist_buf.contents().as_ptr() as *mut u8, 0, self.ple_hist_buf.length());
             std::ptr::write_bytes(self.gdn_conv_buf.contents().as_ptr() as *mut u8, 0, self.gdn_conv_buf.length());
             std::ptr::write_bytes(self.gdn_ssm_buf.contents().as_ptr() as *mut u8, 0, self.gdn_ssm_buf.length());
+            std::ptr::write_bytes(self.gdn_pend_buf.contents().as_ptr() as *mut u8, 0, self.gdn_pend_buf.length());
         }
     }
 
-    /// Instant O(1) speculative commit after `forward_batch_spec(tokens, ...)`:
-    /// selects the exact pre-saved snapshot slot `acc_k` (`0 <= acc_k <= M`) with ZERO GPU copy!
+    /// Instant O(1) speculative commit after `forward_batch_opts(tokens, ..., spec_verify=true)`:
+    /// selects PLE/conv ring slot `acc_k` and schedules `rs_replay` of `acc_k` GDN tokens into the next step!
     pub fn commit_spec(&mut self, p0: usize, acc_k: usize, committed: &[u32]) {
         assert_eq!(committed.len(), acc_k);
         assert!(acc_k <= MAX_VERIFY);
         self.active_slot = (self.active_slot + acc_k) % GDN_SNAP;
+        self.pending_gdn_replay = acc_k;
         self.pos = p0 + acc_k;
         self.token_history.truncate(p0);
         self.token_history.extend_from_slice(committed);
         self.valid_logits = 0;
     }
 
-    /// Save active recurrent slot (PLE + 30 GDN conv + 30 GDN SSM = ~63 MiB) into `ckpt` so
-    /// multi-turn Jinja whitespace diffs or aborted turns rewind O(1) without a `cached=0` reset!
-    pub fn save_prompt_checkpoint(&self, ckpt: &mut PromptCheckpoint) {
-        let slot = self.active_slot;
-        let ple_elems = 9 * HC_DIM;
-        let conv_snap = 3 * GDN_CH;
-        let ssm_snap = GDN_HV * GDN_HD * GDN_HD;
-        ckpt.ple_hist.resize(ple_elems, 0.0);
-        ckpt.gdn_conv.resize(N_GDN * conv_snap, 0.0);
-        ckpt.gdn_ssm.resize(N_GDN * ssm_snap, 0.0);
-        unsafe {
-            let ple_ptr = (self.ple_hist_buf.contents().as_ptr() as *const f32).add(slot * ple_elems);
-            std::ptr::copy_nonoverlapping(ple_ptr, ckpt.ple_hist.as_mut_ptr(), ple_elems);
-            let conv_base = self.gdn_conv_buf.contents().as_ptr() as *const f32;
-            let ssm_base = self.gdn_ssm_buf.contents().as_ptr() as *const f32;
-            for l in 0..N_GDN {
-                let c_src = conv_base.add((l * GDN_SNAP + slot) * conv_snap);
-                std::ptr::copy_nonoverlapping(c_src, ckpt.gdn_conv.as_mut_ptr().add(l * conv_snap), conv_snap);
-                let s_src = ssm_base.add((l * GDN_SNAP + slot) * ssm_snap);
-                std::ptr::copy_nonoverlapping(s_src, ckpt.gdn_ssm.as_mut_ptr().add(l * ssm_snap), ssm_snap);
-            }
+    /// Flush any deferred GDN `rs_replay` tokens into `gdn_ssm_buf` (only needed if checkpointing right after verify).
+    pub fn flush_gdn_replay(&mut self) {
+        if self.pending_gdn_replay == 0 {
+            return;
         }
+        let cb = self.gpu.cmd();
+        let enc = Enc::new(&cb);
+        enc.buf(&self.a_buf, 0, 2);
+        enc.buf(&self.gdn_ssm_buf, 0, 10);
+        enc.buf(&self.gdn_pend_buf, 0, 13);
+        enc.pso(&self.p_gdn_rec);
+        for l in 0..N_GDN {
+            enc.bytes(&GdnRecArgs {
+                conv_out_off: A_CONV_OUT, g_off: A_GDN_G, b_off: A_GDN_B, out_off: A_MIX_OUT,
+                layer_idx: l as u32, m_tokens: 0, replay_n: self.pending_gdn_replay as u32,
+                save_snaps: 0, read_bank: self.pend_bank, eps: self.rms_eps,
+            }, 5);
+            enc.dispatch_2d((GDN_HD / 4, GDN_HV, 1), (32, 4, 1));
+        }
+        enc.end();
+        cb.commit();
+        wait_ok(&cb, "qwen4_flush_gdn_replay");
+        self.pending_gdn_replay = 0;
+    }
+
+    /// GPU-blitted Turn-Start Prompt Checkpoint (~0.18ms via MTLBlitCommandEncoder vs ~11ms CPU memcpy!).
+    pub fn save_prompt_checkpoint(&mut self, ckpt: &mut PromptCheckpoint) {
+        self.flush_gdn_replay();
+        let slot = self.active_slot;
+        let ple_bytes = 9 * HC_DIM * 4;
+        let conv_snap_bytes = 3 * GDN_CH * 4;
+        let ssm_bytes = self.gdn_ssm_buf.length();
+        let ple_dst = ckpt.ple_hist.get_or_insert_with(|| self.gpu.buffer(ple_bytes));
+        let conv_dst = ckpt.gdn_conv.get_or_insert_with(|| self.gpu.buffer(N_GDN * conv_snap_bytes));
+        let ssm_dst = ckpt.gdn_ssm.get_or_insert_with(|| self.gpu.buffer(ssm_bytes));
+
+        let mut copies: Vec<(&Buf, usize, &Buf, usize, usize)> = Vec::with_capacity(N_GDN + 2);
+        copies.push((&self.ple_hist_buf, slot * ple_bytes, ple_dst, 0, ple_bytes));
+        for l in 0..N_GDN {
+            copies.push((&self.gdn_conv_buf, (l * GDN_SNAP + slot) * conv_snap_bytes, conv_dst, l * conv_snap_bytes, conv_snap_bytes));
+        }
+        copies.push((&self.gdn_ssm_buf, 0, ssm_dst, 0, ssm_bytes));
+        self.gpu.blit_copies(&copies, "save_prompt_checkpoint");
+
         ckpt.pos = self.pos;
         ckpt.token_history.clear();
         ckpt.token_history.extend_from_slice(&self.token_history);
     }
 
-    /// Restore active recurrent slot from `ckpt` (QSA KV/idx buffers are strictly append-only by `pos`).
+    /// Restore active recurrent slot from GPU-blitted `ckpt` (~0.18ms).
     pub fn restore_prompt_checkpoint(&mut self, ckpt: &PromptCheckpoint) {
+        let ple_src = ckpt.ple_hist.as_ref().expect("empty prompt checkpoint");
+        let conv_src = ckpt.gdn_conv.as_ref().expect("empty prompt checkpoint");
+        let ssm_src = ckpt.gdn_ssm.as_ref().expect("empty prompt checkpoint");
         let slot = 0usize;
-        let ple_elems = 9 * HC_DIM;
-        let conv_snap = 3 * GDN_CH;
-        let ssm_snap = GDN_HV * GDN_HD * GDN_HD;
-        assert_eq!(ckpt.ple_hist.len(), ple_elems);
-        assert_eq!(ckpt.gdn_conv.len(), N_GDN * conv_snap);
-        assert_eq!(ckpt.gdn_ssm.len(), N_GDN * ssm_snap);
-        unsafe {
-            let ple_ptr = (self.ple_hist_buf.contents().as_ptr() as *mut f32).add(slot * ple_elems);
-            std::ptr::copy_nonoverlapping(ckpt.ple_hist.as_ptr(), ple_ptr, ple_elems);
-            let conv_base = self.gdn_conv_buf.contents().as_ptr() as *mut f32;
-            let ssm_base = self.gdn_ssm_buf.contents().as_ptr() as *mut f32;
-            for l in 0..N_GDN {
-                let c_dst = conv_base.add((l * GDN_SNAP + slot) * conv_snap);
-                std::ptr::copy_nonoverlapping(ckpt.gdn_conv.as_ptr().add(l * conv_snap), c_dst, conv_snap);
-                let s_dst = ssm_base.add((l * GDN_SNAP + slot) * ssm_snap);
-                std::ptr::copy_nonoverlapping(ckpt.gdn_ssm.as_ptr().add(l * ssm_snap), s_dst, ssm_snap);
-            }
+        let ple_bytes = 9 * HC_DIM * 4;
+        let conv_snap_bytes = 3 * GDN_CH * 4;
+        let ssm_bytes = self.gdn_ssm_buf.length();
+
+        let mut copies: Vec<(&Buf, usize, &Buf, usize, usize)> = Vec::with_capacity(N_GDN + 2);
+        copies.push((ple_src, 0, &self.ple_hist_buf, slot * ple_bytes, ple_bytes));
+        for l in 0..N_GDN {
+            copies.push((conv_src, l * conv_snap_bytes, &self.gdn_conv_buf, (l * GDN_SNAP + slot) * conv_snap_bytes, conv_snap_bytes));
         }
+        copies.push((ssm_src, 0, &self.gdn_ssm_buf, 0, ssm_bytes));
+        self.gpu.blit_copies(&copies, "restore_prompt_checkpoint");
+
         self.active_slot = slot;
+        self.pending_gdn_replay = 0;
+        self.pend_bank = 0;
         self.pos = ckpt.pos;
         self.token_history.clear();
         self.token_history.extend_from_slice(&ckpt.token_history);
@@ -705,14 +762,21 @@ impl Qwen4Engine {
     }
 
     #[inline]
-    fn dispatch_gemm(&self, enc: &Enc, w: WRef, in_off: u32, out_off: u32, m: usize) {
+    fn convert_f32_to_f16(&self, enc: &Enc, in_off: u32, n_elems: usize) {
+        let n4 = n_elems / 4;
+        enc.pso(&self.p_f32_to_f16);
+        enc.bytes(&F32ToF16Args { in_off, out_h_off: A_GEMM_XH, n4: n4 as u32 }, 5);
+        enc.dispatch((n4.div_ceil(256), 1, 1), 256);
+        enc.barrier();
+    }
+
+    #[inline]
+    fn dispatch_gemm_pre(&self, enc: &Enc, w: WRef, in_off: u32, out_off: u32, m: usize) {
         enc.bytes(&GemmArgs {
             w_lo: w.lo(), w_hi: w.hi(), row_bytes: w.row_bytes, ty: w.ty,
             in_off, out_off, rows: w.rows, cols: w.cols, m_total: m as u32,
             inj_off: 0, hc_post: 0,
         }, 5);
-        // For M=1..8 (decode & DFlash-2 verify), register-shared vectorized GEMV reads each weight ONCE
-        // with ZERO MT_NRB=16 padding waste AND exact FP32 parity! For M>8 (prefill), use Metal 4 matmul2d!
         if m <= 8 {
             enc.pso(&self.p_gemv[m - 1]);
             enc.dispatch(((w.rows as usize).div_ceil(4), 1, 1), 128);
@@ -733,6 +797,11 @@ impl Qwen4Engine {
             enc.pso(pso);
             enc.dispatch(((w.rows as usize).div_ceil(32), m.div_ceil(16), 1), 128);
         }
+    }
+
+    #[inline]
+    fn dispatch_gemm(&self, enc: &Enc, w: WRef, in_off: u32, out_off: u32, m: usize) {
+        self.dispatch_gemm_pre(enc, w, in_off, out_off, m);
     }
 
     #[inline]
@@ -851,6 +920,7 @@ impl Qwen4Engine {
         enc.buf(&self.gdn_ssm_buf, 0, 10);
         enc.buf(&self.idx_kv_buf, 0, 11);
         enc.buf(&self.sel_buf, 0, 12);
+        enc.buf(&self.gdn_pend_buf, 0, 13);
 
         // 1. IQ4_NL embed -> 4 HC streams
         enc.pso(&self.p_embed_hc);
@@ -860,6 +930,9 @@ impl Qwen4Engine {
 
         let qsa_scale = 1.0f32 / (QSA_HD as f32).sqrt();
         let read_slot = self.active_slot as u32;
+        let replay_n = self.pending_gdn_replay as u32;
+        let read_bank = self.pend_bank;
+        let write_bank = if self.pending_gdn_replay > 0 { 1 - self.pend_bank } else { self.pend_bank };
         let save_snaps = u32::from(spec_verify);
 
         for (il, l) in self.layers.iter().enumerate() {
@@ -881,8 +954,8 @@ impl Qwen4Engine {
 
             // Optional Layer-1 PLE
             if let Some(ple) = &l.ple {
-                self.dispatch_gemm(&enc, ple.key, A_PLE_EMB, A_PLE_KEY, m);
-                self.dispatch_gemm(&enc, ple.val, A_PLE_EMB, A_PLE_VAL, m);
+                self.dispatch_gemm_pre(&enc, ple.key, A_PLE_EMB, A_PLE_KEY, m);
+                self.dispatch_gemm_pre(&enc, ple.val, A_PLE_EMB, A_PLE_VAL, m);
                 enc.barrier();
 
                 enc.pso(&self.p_ple_gate);
@@ -912,8 +985,8 @@ impl Qwen4Engine {
             // Token Mixer: Gated DeltaNet OR QSA Sparse Attention
             match &l.mixer {
                 Mixer::Gdn { gdn_idx, wqkv_z, w_ba, w_out, conv_w_off, dt_off, a_off, norm_off } => {
-                    self.dispatch_gemm(&enc, *wqkv_z, A_CUR, A_QKVZ, m);
-                    self.dispatch_gemm(&enc, *w_ba, A_CUR, A_BA, m);
+                    self.dispatch_gemm_pre(&enc, *wqkv_z, A_CUR, A_QKVZ, m);
+                    self.dispatch_gemm_pre(&enc, *w_ba, A_CUR, A_BA, m);
                     enc.barrier();
 
                     enc.pso(&self.p_gdn_conv);
@@ -921,7 +994,7 @@ impl Qwen4Engine {
                         qkvz_off: A_QKVZ, conv_out_off: A_CONV_OUT, ba_off: A_BA,
                         g_off: A_GDN_G, b_off: A_GDN_B,
                         conv_w_off: *conv_w_off, dt_off: *dt_off, a_off: *a_off,
-                        layer_idx: *gdn_idx, m_tokens: m as u32, read_slot, save_snaps,
+                        layer_idx: *gdn_idx, m_tokens: m as u32, read_slot, save_snaps, write_bank,
                     }, 5);
                     enc.dispatch((GDN_CH / 256, 1, 1), 256);
                     enc.barrier();
@@ -929,7 +1002,7 @@ impl Qwen4Engine {
                     enc.pso(&self.p_gdn_rec);
                     enc.bytes(&GdnRecArgs {
                         conv_out_off: A_CONV_OUT, g_off: A_GDN_G, b_off: A_GDN_B, out_off: A_MIX_OUT,
-                        layer_idx: *gdn_idx, m_tokens: m as u32, read_slot, save_snaps,
+                        layer_idx: *gdn_idx, m_tokens: m as u32, replay_n, save_snaps, read_bank,
                         eps: self.rms_eps,
                     }, 5);
                     enc.dispatch_2d((GDN_HD / 4, GDN_HV, 1), (32, 4, 1));
@@ -944,12 +1017,11 @@ impl Qwen4Engine {
                     enc.barrier();
                 }
                 Mixer::Qsa { kv_off_halves, idx_off_halves, wq, wk, wv, wo, qn_off, kn_off, idx_q, idx_k, idx_qn_off, idx_kn_off } => {
-                    // Q|Gate, K, V, Indexer Q, Indexer K all concurrently!
-                    self.dispatch_gemm(&enc, *wq, A_CUR, A_QKVZ, m);
-                    self.dispatch_gemm(&enc, *wk, A_CUR, A_QSA_K, m);
-                    self.dispatch_gemm(&enc, *wv, A_CUR, A_QSA_V, m);
-                    self.dispatch_gemm(&enc, *idx_q, A_CUR, A_IDX_Q, m);
-                    self.dispatch_gemm(&enc, *idx_k, A_CUR, A_IDX_K, m);
+                    self.dispatch_gemm_pre(&enc, *wq, A_CUR, A_QKVZ, m);
+                    self.dispatch_gemm_pre(&enc, *wk, A_CUR, A_QSA_K, m);
+                    self.dispatch_gemm_pre(&enc, *wv, A_CUR, A_QSA_V, m);
+                    self.dispatch_gemm_pre(&enc, *idx_q, A_CUR, A_IDX_Q, m);
+                    self.dispatch_gemm_pre(&enc, *idx_k, A_CUR, A_IDX_K, m);
                     enc.barrier();
 
                     // QK-Norm + IMRoPE + KV store AND Indexer raw-k store + q_idx norm/IMRoPE concurrently!
@@ -1011,21 +1083,53 @@ impl Qwen4Engine {
                         enc.barrier();
                     }
 
-                    let sa = QsaSdpaArgs {
-                        q_off: q_out_off, gate_off: gate_out_off, out_off: A_MIX_OUT, scratch_off: A_SDPA_SCR,
-                        kv_off_lo: *kv_off_halves as u32, kv_off_hi: (*kv_off_halves >> 32) as u32,
-                        kv_cap: self.max_ctx as u32, pos0: self.pos as u32,
-                        use_sparse: u32::from(use_sparse), n_sel_blks: n_pool.min(TOP_BLK) as u32, scale: qsa_scale,
-                    };
-                    enc.pso(&self.p_qsa_sdpa_splitk);
-                    enc.bytes(&sa, 5);
-                    enc.dispatch((QSA_NKV, m, SPLITS), 256);
-                    enc.barrier();
+                    // Use Q_GRP=4 shared-KV prefill (4x less KV DRAM & 4x less scratch!) whenever M > 8
+                    // and the chunk does not straddle the exact pos=2048 dense->sparse transition.
+                    let uniform_dense = !use_sparse;
+                    let uniform_sparse = use_sparse && ((self.pos + 1) / KPOOL > TOP_BLK);
+                    if m > 8 && (uniform_dense || uniform_sparse) {
+                        let pre_splits = 4u32;
+                        let n_grp = m.div_ceil(4);
+                        let sa = QsaSdpaArgs {
+                            q_off: q_out_off, gate_off: gate_out_off, out_off: A_MIX_OUT, scratch_off: A_SDPA_SCR,
+                            kv_off_lo: *kv_off_halves as u32, kv_off_hi: (*kv_off_halves >> 32) as u32,
+                            kv_cap: self.max_ctx as u32, pos0: self.pos as u32,
+                            use_sparse: u32::from(uniform_sparse), n_sel_blks: n_pool.min(TOP_BLK) as u32,
+                            m_tokens: m as u32, union_off: A_QSA_UNION, n_splits: pre_splits, scale: qsa_scale,
+                        };
+                        if uniform_sparse {
+                            enc.pso(&self.p_qsa_union4);
+                            enc.bytes(&sa, 5);
+                            enc.dispatch((n_grp, 1, 1), 256);
+                            enc.barrier();
+                        }
+                        enc.pso(&self.p_qsa_sdpa_prefill4);
+                        enc.bytes(&sa, 5);
+                        enc.dispatch((QSA_NKV, n_grp, pre_splits as usize), 256);
+                        enc.barrier();
 
-                    enc.pso(&self.p_qsa_sdpa_reduce);
-                    enc.bytes(&sa, 5);
-                    enc.dispatch((QSA_NH, m, 1), 32);
-                    enc.barrier();
+                        enc.pso(&self.p_qsa_sdpa_reduce);
+                        enc.bytes(&sa, 5);
+                        enc.dispatch((QSA_NH, m, 1), 32);
+                        enc.barrier();
+                    } else {
+                        let sa = QsaSdpaArgs {
+                            q_off: q_out_off, gate_off: gate_out_off, out_off: A_MIX_OUT, scratch_off: A_SDPA_SCR,
+                            kv_off_lo: *kv_off_halves as u32, kv_off_hi: (*kv_off_halves >> 32) as u32,
+                            kv_cap: self.max_ctx as u32, pos0: self.pos as u32,
+                            use_sparse: u32::from(use_sparse), n_sel_blks: n_pool.min(TOP_BLK) as u32,
+                            m_tokens: m as u32, union_off: A_QSA_UNION, n_splits: SPLITS as u32, scale: qsa_scale,
+                        };
+                        enc.pso(&self.p_qsa_sdpa_splitk);
+                        enc.bytes(&sa, 5);
+                        enc.dispatch((QSA_NKV, m, SPLITS), 256);
+                        enc.barrier();
+
+                        enc.pso(&self.p_qsa_sdpa_reduce);
+                        enc.bytes(&sa, 5);
+                        enc.dispatch((QSA_NH, m, 1), 32);
+                        enc.barrier();
+                    }
 
                     self.dispatch_gemm(&enc, *wo, A_MIX_OUT, A_BLK_OUT, m);
                     enc.barrier();
@@ -1044,16 +1148,23 @@ impl Qwen4Engine {
             // FFN Hyper-Connection pre-mix (norm already computed by k_q4_hc_combine_norm!)
             self.encode_hc_mix(&enc, l.hc_ffn_norm_off, l.hc_ffn_down_inj, l.hc_ffn_up, true, true, None, m);
 
-            // Parallel MoE Router (64 TGs!) + Shared Gate + Shared Gate/Up concurrently!
+            // Parallel MoE Router (shared-weight M<=8 OR 32x16 tiled FP32 M>8!) + Shared Gate/Up concurrently!
             let ra = RouterArgs {
                 in_off: A_CUR, router_off: l.router_off, shgate_off: l.shgate_off,
-                sh_val_off: A_SH_VAL, exp_ids_off: A_EXP_IDS, exp_w_off: A_EXP_W, router_logits_off: A_R_LOGITS,
+                sh_val_off: A_SH_VAL, exp_ids_off: A_EXP_IDS, exp_w_off: A_EXP_W,
+                router_logits_off: A_R_LOGITS, m_tokens: m as u32,
             };
-            enc.pso(&self.p_moe_router_dot);
-            enc.bytes(&ra, 5);
-            enc.dispatch((N_EXP / 4, m, 1), 128);
-            self.dispatch_gemm(&enc, l.ffn_gate_sh, A_CUR, A_SH_G, m);
-            self.dispatch_gemm(&enc, l.ffn_up_sh, A_CUR, A_SH_U, m);
+            if m <= 8 {
+                enc.pso(&self.p_moe_router_dot[m - 1]);
+                enc.bytes(&ra, 5);
+                enc.dispatch((N_EXP / 4, 1, 1), 128);
+            } else {
+                enc.pso(&self.p_moe_router_gemm);
+                enc.bytes(&ra, 5);
+                enc.dispatch_2d((N_EXP / 32, m.div_ceil(16), 1), (16, 8, 1));
+            }
+            self.dispatch_gemm_pre(&enc, l.ffn_gate_sh, A_CUR, A_SH_G, m);
+            self.dispatch_gemm_pre(&enc, l.ffn_up_sh, A_CUR, A_SH_U, m);
             enc.barrier();
 
             // Pre-compute next HC RMSNorm target to fuse into MoE combine epilogue!
@@ -1108,21 +1219,39 @@ impl Qwen4Engine {
                 }, 5);
                 enc.dispatch((HC, m, 1), 256);
                 enc.barrier();
-            } else if m <= 8 {
-                // Fused Softmax + Top-8 + Expert Grouping + Shared SwiGLU concurrently! (-40 barriers!)
-                enc.pso(&self.p_moe_router_topk_group);
-                enc.bytes(&RouterGroupArgs {
-                    router_logits_off: A_R_LOGITS, exp_ids_off: A_EXP_IDS, exp_w_off: A_EXP_W,
-                    exp_off_off: A_EXP_OFF, exp_assign_off: A_EXP_ASG, exp_inv_off: A_EXP_INV,
-                    m_tokens: m as u32,
-                }, 5);
-                enc.dispatch((1, 1, 1), 256);
-                enc.pso(&self.p_swiglu);
-                enc.bytes(&SwigluArgs { gate_off: A_SH_G, up_off: A_SH_U, out_off: A_SH_G, n: n_sh as u32 }, 5);
-                enc.dispatch((n_sh.div_ceil(256), 1, 1), 256);
-                enc.barrier();
+            } else if m <= 32 {
+                // Deduplicated multi-row MoE (M = 2..32: avoids NRB=16 padding waste when mean cnt <= 2!)
+                if m <= 8 {
+                    enc.pso(&self.p_moe_router_topk_group);
+                    enc.bytes(&RouterGroupArgs {
+                        router_logits_off: A_R_LOGITS, exp_ids_off: A_EXP_IDS, exp_w_off: A_EXP_W,
+                        exp_off_off: A_EXP_OFF, exp_assign_off: A_EXP_ASG, exp_inv_off: A_EXP_INV,
+                        m_tokens: m as u32,
+                    }, 5);
+                    enc.dispatch((1, 1, 1), 256);
+                    enc.pso(&self.p_swiglu);
+                    enc.bytes(&SwigluArgs { gate_off: A_SH_G, up_off: A_SH_U, out_off: A_SH_G, n: n_sh as u32 }, 5);
+                    enc.dispatch((n_sh.div_ceil(256), 1, 1), 256);
+                    enc.barrier();
+                } else {
+                    enc.pso(&self.p_moe_router_topk);
+                    enc.bytes(&ra, 5);
+                    enc.dispatch((m, 1, 1), 32);
+                    enc.pso(&self.p_swiglu);
+                    enc.bytes(&SwigluArgs { gate_off: A_SH_G, up_off: A_SH_U, out_off: A_SH_G, n: n_sh as u32 }, 5);
+                    enc.dispatch((n_sh.div_ceil(256), 1, 1), 256);
+                    enc.barrier();
 
-                // Deduplicated MoE Gate+Up + Shared Expert Down concurrently!
+                    enc.pso(&self.p_moe_group);
+                    enc.bytes(&MoeGroupArgs {
+                        exp_ids_off: A_EXP_IDS, exp_off_off: A_EXP_OFF, exp_assign_off: A_EXP_ASG,
+                        exp_inv_off: A_EXP_INV, m_tokens: m as u32,
+                    }, 5);
+                    enc.dispatch((1, 1, 1), 256);
+                    enc.barrier();
+                }
+
+                // Zero-spill NR=1 Dedup Gate+Up + Shared Expert Down concurrently!
                 let max_act = (m * TOP_EXP).min(N_EXP);
                 enc.pso(&self.p_moe_gate_up_dedup);
                 enc.bytes(&MoeDedupGateUpArgs {
@@ -1131,9 +1260,10 @@ impl Qwen4Engine {
                     in_off: A_CUR, exp_off_off: A_EXP_OFF, exp_assign_off: A_EXP_ASG, mid_off: A_MOE_MID,
                 }, 5);
                 enc.dispatch((FF_EXP / 4, max_act, 1), 128);
-                self.dispatch_gemm(&enc, l.ffn_down_sh, A_SH_G, A_SH_OUT, m);
+                self.dispatch_gemm_pre(&enc, l.ffn_down_sh, A_SH_G, A_SH_OUT, m);
                 enc.barrier();
 
+                // Zero-spill NR=1 Dedup MoE Down (full 40-core MLP!)
                 enc.pso(&self.p_moe_down_dedup);
                 enc.bytes(&MoeDedupDownArgs {
                     wd_lo: l.ffn_down_exps.lo(), wd_hi: l.ffn_down_exps.hi(), wd_row_bytes: l.ffn_down_exps.row_bytes, wd_ty: l.ffn_down_exps.ty,
@@ -1153,8 +1283,8 @@ impl Qwen4Engine {
                 enc.dispatch((HC, m, 1), 256);
                 enc.barrier();
             } else {
-                // Metal 4 NA Expert-Grouped MoE (M = 9..512): compact active experts, gather FP16 inputs,
-                // run native FP16xFP16 matmul2d (NRB=32, sa=8KiB), then fused exact reduce + HC combine + next norm!
+                // Metal 4 NA Expert-Grouped MoE (M = 33..512): compact active experts, gather FP16 inputs,
+                // run native FP16xFP16 matmul2d (NRB=16, sa=8KiB), then fused exact reduce + HC combine + next norm!
                 enc.pso(&self.p_moe_router_topk);
                 enc.bytes(&ra, 5);
                 enc.dispatch((m, 1, 1), 32);
@@ -1211,15 +1341,21 @@ impl Qwen4Engine {
             } else {
                 (A_CUR + ((m - 1) * E) as u32, 1)
             };
-            enc.bytes(&GemmArgs {
-                w_lo: self.out_w.lo(), w_hi: self.out_w.hi(), row_bytes: self.out_w.row_bytes, ty: self.out_w.ty,
-                in_off, out_off: 0, rows: self.out_w.rows, cols: self.out_w.cols, m_total: m_out as u32,
-                inj_off: 0, hc_post: 0,
-            }, 5);
             if m_out <= 8 {
+                let rows_per_tg = if m_out <= 4 { 8 } else { 4 };
+                enc.bytes(&GemmArgs {
+                    w_lo: self.out_w.lo(), w_hi: self.out_w.hi(), row_bytes: self.out_w.row_bytes, ty: self.out_w.ty,
+                    in_off, out_off: 0, rows: self.out_w.rows, cols: self.out_w.cols, m_total: m_out as u32,
+                    inj_off: 0, hc_post: 0,
+                }, 5);
                 enc.pso(&self.p_lm_gemv_q6k[m_out - 1]);
-                enc.dispatch(((self.out_w.rows as usize).div_ceil(4), 1, 1), 128);
+                enc.dispatch(((self.out_w.rows as usize).div_ceil(rows_per_tg), 1, 1), 128);
             } else {
+                enc.bytes(&GemmArgs {
+                    w_lo: self.out_w.lo(), w_hi: self.out_w.hi(), row_bytes: self.out_w.row_bytes, ty: self.out_w.ty,
+                    in_off, out_off: 0, rows: self.out_w.rows, cols: self.out_w.cols, m_total: m_out as u32,
+                    inj_off: 0, hc_post: 0,
+                }, 5);
                 enc.pso(&self.p_lm_mt_q6k);
                 enc.dispatch(((self.out_w.rows as usize).div_ceil(32), m_out.div_ceil(16), 1), 128);
             }
@@ -1229,6 +1365,10 @@ impl Qwen4Engine {
         cb.commit();
         wait_ok(&cb, "qwen4_forward");
 
+        if spec_verify {
+            self.pend_bank = write_bank;
+        }
+        self.pending_gdn_replay = 0;
         if !spec_verify {
             self.pos += m;
             self.token_history.extend_from_slice(tokens);

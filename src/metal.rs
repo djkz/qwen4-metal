@@ -7,6 +7,10 @@ use objc2_metal::*;
 use std::collections::HashMap;
 use std::ffi::c_void;
 use std::ptr::NonNull;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::Arc;
+use std::thread::JoinHandle;
+use std::time::Duration;
 
 pub type Buf = Retained<ProtocolObject<dyn MTLBuffer>>;
 pub type Pso = Retained<ProtocolObject<dyn MTLComputePipelineState>>;
@@ -24,11 +28,36 @@ pub fn wait_ok(cb: &CmdBuf, ctx: &str) {
     }
 }
 
+struct SendRset(Retained<ProtocolObject<dyn MTLResidencySet>>);
+unsafe impl Send for SendRset {}
+unsafe impl Sync for SendRset {}
+
+struct ResidencyKeepAlive {
+    rset: Arc<SendRset>,
+    stop: Arc<AtomicBool>,
+    ticks: Arc<AtomicU32>,
+    handle: Option<JoinHandle<()>>,
+}
+
 pub struct Gpu {
     pub dev: Retained<ProtocolObject<dyn MTLDevice>>,
     pub queue: Retained<ProtocolObject<dyn MTLCommandQueue>>,
     lib: Retained<ProtocolObject<dyn MTLLibrary>>,
     psos: std::cell::RefCell<HashMap<String, Pso>>,
+    residency: std::cell::RefCell<Option<ResidencyKeepAlive>>,
+}
+
+impl Drop for Gpu {
+    fn drop(&mut self) {
+        if let Some(mut ka) = self.residency.borrow_mut().take() {
+            ka.stop.store(true, Ordering::Relaxed);
+            if let Some(h) = ka.handle.take() {
+                let _ = h.join();
+            }
+            self.queue.removeResidencySet(&ka.rset.0);
+            ka.rset.0.endResidency();
+        }
+    }
 }
 
 impl Gpu {
@@ -41,7 +70,7 @@ impl Gpu {
         let lib = dev
             .newLibraryWithSource_options_error(&NSString::from_str(src), Some(&opts))
             .unwrap_or_else(|e| panic!("Metal compile failed:\n{}", e.localizedDescription()));
-        let g = Gpu { dev, queue, lib, psos: Default::default() };
+        let g = Gpu { dev, queue, lib, psos: Default::default(), residency: Default::default() };
         for k in kernels {
             g.pso(k);
         }
@@ -87,7 +116,71 @@ impl Gpu {
     }
 
     pub fn cmd(&self) -> CmdBuf {
+        if let Some(ka) = self.residency.borrow().as_ref() {
+            ka.ticks.store(36_000, Ordering::Relaxed); // keep alive 180s (36000 * 5ms)
+        }
         self.queue.commandBufferWithUnretainedReferences().expect("cmdbuf")
+    }
+
+    /// Pin ONLY fixed resident buffers (weights + fixed recurrent/scratch buffers — NEVER lazy 1M KV!)
+    /// into an MTLResidencySet with a 5ms `requestResidency()` keep-alive heartbeat (matching llama.cpp
+    /// `ggml-metal-device.m:1010-1025`) so macOS IOGPU never unwires weights during 1s+ tool gaps!
+    pub fn set_resident(&self, bufs: &[&Buf]) {
+        let desc = MTLResidencySetDescriptor::new();
+        unsafe { desc.setInitialCapacity(bufs.len()); }
+        let rset = self
+            .dev
+            .newResidencySetWithDescriptor_error(&desc)
+            .unwrap_or_else(|e| panic!("MTLResidencySet failed: {}", e.localizedDescription()));
+        for b in bufs {
+            let alloc: &ProtocolObject<dyn MTLAllocation> = ProtocolObject::from_ref(&***b);
+            rset.addAllocation(alloc);
+        }
+        rset.commit();
+        rset.requestResidency();
+        self.queue.addResidencySet(&rset);
+
+        let rset_arc = Arc::new(SendRset(rset));
+        let stop = Arc::new(AtomicBool::new(false));
+        let ticks = Arc::new(AtomicU32::new(36_000));
+        let r_bg = Arc::clone(&rset_arc);
+        let s_bg = Arc::clone(&stop);
+        let t_bg = Arc::clone(&ticks);
+        let handle = std::thread::spawn(move || {
+            while !s_bg.load(Ordering::Relaxed) {
+                let rem = t_bg.load(Ordering::Relaxed);
+                if rem > 0 {
+                    r_bg.0.requestResidency();
+                    t_bg.store(rem - 1, Ordering::Relaxed);
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        });
+
+        let mut slot = self.residency.borrow_mut();
+        if let Some(mut old) = slot.replace(ResidencyKeepAlive { rset: rset_arc, stop, ticks, handle: Some(handle) }) {
+            old.stop.store(true, Ordering::Relaxed);
+            if let Some(h) = old.handle.take() {
+                let _ = h.join();
+            }
+            self.queue.removeResidencySet(&old.rset.0);
+            old.rset.0.endResidency();
+        }
+    }
+
+    pub fn blit_copies(&self, copies: &[(&Buf, usize, &Buf, usize, usize)], ctx: &str) {
+        let cb = self.cmd();
+        let bl = cb.blitCommandEncoder().expect("blit encoder");
+        for &(src, soff, dst, doff, size) in copies {
+            if size > 0 {
+                unsafe {
+                    bl.copyFromBuffer_sourceOffset_toBuffer_destinationOffset_size(src, soff, dst, doff, size);
+                }
+            }
+        }
+        bl.endEncoding();
+        cb.commit();
+        wait_ok(&cb, ctx);
     }
 }
 

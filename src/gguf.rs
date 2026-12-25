@@ -196,4 +196,7 @@ impl Gguf {
     pub fn bytes(&self, t: &Tensor) -> &[u8] {
         unsafe { std::slice::from_raw_parts(self.map.add(t.file_off as usize), t.nbytes as usize) }
     }
+    pub fn advise_random(&self) {
+        unsafe { libc::madvise(self.map as *mut _, self.map_len, libc::MADV_RANDOM); }
+    }
 }

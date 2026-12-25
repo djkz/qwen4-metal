@@ -319,6 +319,69 @@ template [[host_name("k_df_gemv_m6")]] kernel void k_df_gemv_t<6u>(device const 
 template [[host_name("k_df_gemv_m7")]] kernel void k_df_gemv_t<7u>(device const uchar *, device float *, constant DfGemmArgs &, uint, ushort, ushort);
 template [[host_name("k_df_gemv_m8")]] kernel void k_df_gemv_t<8u>(device const uchar *, device float *, constant DfGemmArgs &, uint, ushort, ushort);
 
+// Zero-padding register-shared Multi-M GEMV for small TAP batches (fc.weight @ tap_buf, M=1..8 -> 8x less waste vs MT_NRB=16!)
+template <uint M_TOK>
+kernel void k_df_gemv_tap_t(
+    device const uchar * W [[buffer(0)]],
+    device float * A [[buffer(2)]],
+    device const float * TAP [[buffer(8)]],
+    constant DfGemmArgs & a [[buffer(5)]],
+    uint gid [[threadgroup_position_in_grid]],
+    ushort sg [[simdgroup_index_in_threadgroup]],
+    ushort lane [[thread_index_in_simdgroup]]
+) {
+    const uint r = gid * 4u + sg;
+    if (r >= a.rows) return;
+    const ulong w_base = (ulong(a.w_hi) << 32) | ulong(a.w_lo);
+    device const uchar * wrow = W + w_base + ulong(r) * ulong(a.row_bytes);
+    device const float * X = TAP + a.in_off;
+    float acc[M_TOK];
+    #pragma unroll
+    for (uint t = 0; t < M_TOK; t++) acc[t] = 0.0f;
+    if (a.ty == 8u) {
+        const uint nb = a.cols >> 5;
+        const uint b_lane = lane >> 3;
+        const uint g_lane = (lane & 7u) << 2;
+        for (uint ib = 0; ib < nb; ib += 4u) {
+            const uint bidx = ib + b_lane;
+            if (bidx < nb) {
+                device const uchar * b = wrow + bidx * 34u;
+                const float d = df_f16(b);
+                const packed_char4 q4 = *(device const packed_char4 *) (b + 2u + g_lane);
+                const float4 wf = float4(q4) * d;
+                const uint x_off = bidx * 32u + g_lane;
+                #pragma unroll
+                for (uint t = 0; t < M_TOK; t++) {
+                    acc[t] += dot(wf, *(device const float4 *) (X + t * a.cols + x_off));
+                }
+            }
+        }
+    } else {
+        device const ushort * bp = (device const ushort *) wrow;
+        for (uint i = lane * 4u; i < a.cols; i += 128u) {
+            const float4 wf = float4(bf16f(bp[i]), bf16f(bp[i + 1u]), bf16f(bp[i + 2u]), bf16f(bp[i + 3u]));
+            #pragma unroll
+            for (uint t = 0; t < M_TOK; t++) {
+                acc[t] += dot(wf, *(device const float4 *) (X + t * a.cols + i));
+            }
+        }
+    }
+    #pragma unroll
+    for (uint t = 0; t < M_TOK; t++) acc[t] = simd_sum(acc[t]);
+    if (lane == 0) {
+        #pragma unroll
+        for (uint t = 0; t < M_TOK; t++) A[a.out_off + t * a.rows + r] = acc[t];
+    }
+}
+template [[host_name("k_df_gemv_tap_m1")]] kernel void k_df_gemv_tap_t<1u>(device const uchar *, device float *, device const float *, constant DfGemmArgs &, uint, ushort, ushort);
+template [[host_name("k_df_gemv_tap_m2")]] kernel void k_df_gemv_tap_t<2u>(device const uchar *, device float *, device const float *, constant DfGemmArgs &, uint, ushort, ushort);
+template [[host_name("k_df_gemv_tap_m3")]] kernel void k_df_gemv_tap_t<3u>(device const uchar *, device float *, device const float *, constant DfGemmArgs &, uint, ushort, ushort);
+template [[host_name("k_df_gemv_tap_m4")]] kernel void k_df_gemv_tap_t<4u>(device const uchar *, device float *, device const float *, constant DfGemmArgs &, uint, ushort, ushort);
+template [[host_name("k_df_gemv_tap_m5")]] kernel void k_df_gemv_tap_t<5u>(device const uchar *, device float *, device const float *, constant DfGemmArgs &, uint, ushort, ushort);
+template [[host_name("k_df_gemv_tap_m6")]] kernel void k_df_gemv_tap_t<6u>(device const uchar *, device float *, device const float *, constant DfGemmArgs &, uint, ushort, ushort);
+template [[host_name("k_df_gemv_tap_m7")]] kernel void k_df_gemv_tap_t<7u>(device const uchar *, device float *, device const float *, constant DfGemmArgs &, uint, ushort, ushort);
+template [[host_name("k_df_gemv_tap_m8")]] kernel void k_df_gemv_tap_t<8u>(device const uchar *, device float *, device const float *, constant DfGemmArgs &, uint, ushort, ushort);
+
 // ---- 4. DFlash-2 Dynamic Depthwise Conv (kernel=2, group=16, side in {0, 1}, optional residual add) ----
 struct DfConvArgs { uint in_off, dyn_off, out_off, res_off, base_off, e, m_tokens, group_size, kernel_sz, side, add_res; };
 
@@ -603,8 +666,8 @@ template [[host_name("k_df_lm_head_q4k")]]  kernel void k_df_lm_head_mt<12u>(dev
 template [[host_name("k_df_lm_head_q6k")]]  kernel void k_df_lm_head_mt<14u>(device const uchar *, device float *, device float *, constant DfLmHeadArgs &, uint2, ushort);
 template [[host_name("k_df_lm_head_bf16")]] kernel void k_df_lm_head_mt<30u>(device const uchar *, device float *, device float *, constant DfLmHeadArgs &, uint2, ushort);
 
-// Zero-pad Multi-M Q6_K LM Head GEMV for causal small n_draft (M=1..7 -> reads 417 MB ONCE with ZERO MT_NRB=16 padding!)
-template <uint M_TOK>
+// Vectorized 4x packed_uchar4/float4 Multi-M Q6_K LM Head GEMV (NR=2 for M<=4 -> 8 rows/TG, cuts 417 MB draft LM head!)
+template <uint M_TOK, uint NR>
 kernel void k_df_lm_q6k_t(
     device const uchar * TW [[buffer(7)]],
     device float * A [[buffer(2)]],
@@ -614,55 +677,126 @@ kernel void k_df_lm_q6k_t(
     ushort sg [[simdgroup_index_in_threadgroup]],
     ushort lane [[thread_index_in_simdgroup]]
 ) {
-    const uint r = gid * 4u + sg;
-    if (r >= a.rows) return;
+    const uint r0 = (gid * 4u + sg) * NR;
+    if (r0 >= a.rows) return;
     const ulong base = (ulong(a.w_hi) << 32) | ulong(a.w_lo);
-    device const uchar * row = TW + base + ulong(r) * ulong(a.row_bytes);
+    device const uchar * row0 = TW + base + ulong(r0) * ulong(a.row_bytes);
     device const float * X = A + a.in_off;
-    float acc[M_TOK];
-    #pragma unroll
-    for (uint t = 0; t < M_TOK; t++) acc[t] = 0.0f;
     const uint nb = a.cols >> 8;
-    const uint is = lane >> 4;
-    for (uint ib = 0; ib < nb; ib++) {
-        device const uchar * b = row + ib * 210u;
-        device const uchar * ql = b;
-        device const uchar * qh = b + 128u;
-        device const int8_t * sc = (device const int8_t *) (b + 192u);
-        const float d = df_f16(b + 208u);
-        for (uint half_i = 0; half_i < 2u; half_i++) {
-            device const uchar * qlh = ql + half_i * 64u;
-            device const uchar * qhh = qh + half_i * 32u;
-            device const int8_t * sch = sc + half_i * 8u;
-            const uchar ql0 = qlh[lane];
-            const uchar ql1 = qlh[lane + 32u];
-            const uchar h   = qhh[lane];
-            const float w1 = d * float(sch[is + 0u]) * float(int((ql0 & 0xFu) | (((h >> 0) & 3u) << 4)) - 32);
-            const float w2 = d * float(sch[is + 2u]) * float(int((ql1 & 0xFu) | (((h >> 2) & 3u) << 4)) - 32);
-            const float w3 = d * float(sch[is + 4u]) * float(int((ql0 >> 4)   | (((h >> 4) & 3u) << 4)) - 32);
-            const float w4 = d * float(sch[is + 6u]) * float(int((ql1 >> 4)   | (((h >> 6) & 3u) << 4)) - 32);
-            const uint x0 = ib * 256u + half_i * 128u + lane;
+    const uint half_i = lane >> 4;
+    const uint sub = (lane >> 3) & 1u;
+    const uint l4 = (lane & 7u) << 2;
+    const uint is = l4 >> 4;
+    const uint sh_lo = sub * 2u;
+    const uint sh_hi = sh_lo + 4u;
+    const uint x_lane = half_i * 128u + sub * 32u + l4;
+
+    if (NR == 2u) {
+        const bool has_r1 = (r0 + 1u) < a.rows;
+        device const uchar * row1 = has_r1 ? (row0 + ulong(a.row_bytes)) : row0;
+        float acc0[M_TOK], acc1[M_TOK];
+        #pragma unroll
+        for (uint t = 0; t < M_TOK; t++) { acc0[t] = 0.0f; acc1[t] = 0.0f; }
+        for (uint ib = 0; ib < nb; ib++) {
+            device const uchar * b0 = row0 + ib * 210u;
+            device const uchar * b1 = row1 + ib * 210u;
+            const float d0 = df_f16(b0 + 208u);
+            const float d1 = df_f16(b1 + 208u);
+            const packed_uchar4 ql0 = *(device const packed_uchar4 *) (b0 + half_i * 64u + sub * 32u + l4);
+            const packed_uchar4 qh0 = *(device const packed_uchar4 *) (b0 + 128u + half_i * 32u + l4);
+            device const int8_t * sc0 = (device const int8_t *) (b0 + 192u + half_i * 8u);
+            const float4 wlo0 = float4(
+                int((ql0.x & 0xFu) | (((qh0.x >> sh_lo) & 3u) << 4)) - 32,
+                int((ql0.y & 0xFu) | (((qh0.y >> sh_lo) & 3u) << 4)) - 32,
+                int((ql0.z & 0xFu) | (((qh0.z >> sh_lo) & 3u) << 4)) - 32,
+                int((ql0.w & 0xFu) | (((qh0.w >> sh_lo) & 3u) << 4)) - 32
+            ) * (d0 * float(sc0[is + sh_lo]));
+            const float4 whi0 = float4(
+                int((ql0.x >> 4) | (((qh0.x >> sh_hi) & 3u) << 4)) - 32,
+                int((ql0.y >> 4) | (((qh0.y >> sh_hi) & 3u) << 4)) - 32,
+                int((ql0.z >> 4) | (((qh0.z >> sh_hi) & 3u) << 4)) - 32,
+                int((ql0.w >> 4) | (((qh0.w >> sh_hi) & 3u) << 4)) - 32
+            ) * (d0 * float(sc0[is + sh_hi]));
+
+            const packed_uchar4 ql1 = *(device const packed_uchar4 *) (b1 + half_i * 64u + sub * 32u + l4);
+            const packed_uchar4 qh1 = *(device const packed_uchar4 *) (b1 + 128u + half_i * 32u + l4);
+            device const int8_t * sc1 = (device const int8_t *) (b1 + 192u + half_i * 8u);
+            const float4 wlo1 = float4(
+                int((ql1.x & 0xFu) | (((qh1.x >> sh_lo) & 3u) << 4)) - 32,
+                int((ql1.y & 0xFu) | (((qh1.y >> sh_lo) & 3u) << 4)) - 32,
+                int((ql1.z & 0xFu) | (((qh1.z >> sh_lo) & 3u) << 4)) - 32,
+                int((ql1.w & 0xFu) | (((qh1.w >> sh_lo) & 3u) << 4)) - 32
+            ) * (d1 * float(sc1[is + sh_lo]));
+            const float4 whi1 = float4(
+                int((ql1.x >> 4) | (((qh1.x >> sh_hi) & 3u) << 4)) - 32,
+                int((ql1.y >> 4) | (((qh1.y >> sh_hi) & 3u) << 4)) - 32,
+                int((ql1.z >> 4) | (((qh1.z >> sh_hi) & 3u) << 4)) - 32,
+                int((ql1.w >> 4) | (((qh1.w >> sh_hi) & 3u) << 4)) - 32
+            ) * (d1 * float(sc1[is + sh_hi]));
+
+            const uint x0 = ib * 256u + x_lane;
             #pragma unroll
             for (uint t = 0; t < M_TOK; t++) {
                 device const float * xt = X + t * a.cols + x0;
-                acc[t] += w1 * xt[0] + w2 * xt[32] + w3 * xt[64] + w4 * xt[96];
+                const float4 xlo = *(device const float4 *) xt;
+                const float4 xhi = *(device const float4 *) (xt + 64u);
+                acc0[t] += dot(wlo0, xlo) + dot(whi0, xhi);
+                acc1[t] += dot(wlo1, xlo) + dot(whi1, xhi);
             }
         }
-    }
-    #pragma unroll
-    for (uint t = 0; t < M_TOK; t++) acc[t] = simd_sum(acc[t]);
-    if (lane == 0) {
         #pragma unroll
-        for (uint t = 0; t < M_TOK; t++) LOGITS[t * a.rows + r] = acc[t];
+        for (uint t = 0; t < M_TOK; t++) { acc0[t] = simd_sum(acc0[t]); acc1[t] = simd_sum(acc1[t]); }
+        if (lane == 0) {
+            #pragma unroll
+            for (uint t = 0; t < M_TOK; t++) {
+                LOGITS[t * a.rows + r0] = acc0[t];
+                if (has_r1) LOGITS[t * a.rows + r0 + 1u] = acc1[t];
+            }
+        }
+    } else {
+        float acc[M_TOK];
+        #pragma unroll
+        for (uint t = 0; t < M_TOK; t++) acc[t] = 0.0f;
+        for (uint ib = 0; ib < nb; ib++) {
+            device const uchar * b = row0 + ib * 210u;
+            const float d = df_f16(b + 208u);
+            const packed_uchar4 ql4 = *(device const packed_uchar4 *) (b + half_i * 64u + sub * 32u + l4);
+            const packed_uchar4 qh4 = *(device const packed_uchar4 *) (b + 128u + half_i * 32u + l4);
+            device const int8_t * sc = (device const int8_t *) (b + 192u + half_i * 8u);
+            const float4 wlo = float4(
+                int((ql4.x & 0xFu) | (((qh4.x >> sh_lo) & 3u) << 4)) - 32,
+                int((ql4.y & 0xFu) | (((qh4.y >> sh_lo) & 3u) << 4)) - 32,
+                int((ql4.z & 0xFu) | (((qh4.z >> sh_lo) & 3u) << 4)) - 32,
+                int((ql4.w & 0xFu) | (((qh4.w >> sh_lo) & 3u) << 4)) - 32
+            ) * (d * float(sc[is + sh_lo]));
+            const float4 whi = float4(
+                int((ql4.x >> 4) | (((qh4.x >> sh_hi) & 3u) << 4)) - 32,
+                int((ql4.y >> 4) | (((qh4.y >> sh_hi) & 3u) << 4)) - 32,
+                int((ql4.z >> 4) | (((qh4.z >> sh_hi) & 3u) << 4)) - 32,
+                int((ql4.w >> 4) | (((qh4.w >> sh_hi) & 3u) << 4)) - 32
+            ) * (d * float(sc[is + sh_hi]));
+            const uint x0 = ib * 256u + x_lane;
+            #pragma unroll
+            for (uint t = 0; t < M_TOK; t++) {
+                device const float * xt = X + t * a.cols + x0;
+                acc[t] += dot(wlo, *(device const float4 *) xt) + dot(whi, *(device const float4 *) (xt + 64u));
+            }
+        }
+        #pragma unroll
+        for (uint t = 0; t < M_TOK; t++) acc[t] = simd_sum(acc[t]);
+        if (lane == 0) {
+            #pragma unroll
+            for (uint t = 0; t < M_TOK; t++) LOGITS[t * a.rows + r0] = acc[t];
+        }
     }
 }
-template [[host_name("k_df_lm_q6k_m1")]] kernel void k_df_lm_q6k_t<1u>(device const uchar *, device float *, device float *, constant DfLmHeadArgs &, uint, ushort, ushort);
-template [[host_name("k_df_lm_q6k_m2")]] kernel void k_df_lm_q6k_t<2u>(device const uchar *, device float *, device float *, constant DfLmHeadArgs &, uint, ushort, ushort);
-template [[host_name("k_df_lm_q6k_m3")]] kernel void k_df_lm_q6k_t<3u>(device const uchar *, device float *, device float *, constant DfLmHeadArgs &, uint, ushort, ushort);
-template [[host_name("k_df_lm_q6k_m4")]] kernel void k_df_lm_q6k_t<4u>(device const uchar *, device float *, device float *, constant DfLmHeadArgs &, uint, ushort, ushort);
-template [[host_name("k_df_lm_q6k_m5")]] kernel void k_df_lm_q6k_t<5u>(device const uchar *, device float *, device float *, constant DfLmHeadArgs &, uint, ushort, ushort);
-template [[host_name("k_df_lm_q6k_m6")]] kernel void k_df_lm_q6k_t<6u>(device const uchar *, device float *, device float *, constant DfLmHeadArgs &, uint, ushort, ushort);
-template [[host_name("k_df_lm_q6k_m7")]] kernel void k_df_lm_q6k_t<7u>(device const uchar *, device float *, device float *, constant DfLmHeadArgs &, uint, ushort, ushort);
+template [[host_name("k_df_lm_q6k_m1")]] kernel void k_df_lm_q6k_t<1u, 2u>(device const uchar *, device float *, device float *, constant DfLmHeadArgs &, uint, ushort, ushort);
+template [[host_name("k_df_lm_q6k_m2")]] kernel void k_df_lm_q6k_t<2u, 2u>(device const uchar *, device float *, device float *, constant DfLmHeadArgs &, uint, ushort, ushort);
+template [[host_name("k_df_lm_q6k_m3")]] kernel void k_df_lm_q6k_t<3u, 2u>(device const uchar *, device float *, device float *, constant DfLmHeadArgs &, uint, ushort, ushort);
+template [[host_name("k_df_lm_q6k_m4")]] kernel void k_df_lm_q6k_t<4u, 2u>(device const uchar *, device float *, device float *, constant DfLmHeadArgs &, uint, ushort, ushort);
+template [[host_name("k_df_lm_q6k_m5")]] kernel void k_df_lm_q6k_t<5u, 1u>(device const uchar *, device float *, device float *, constant DfLmHeadArgs &, uint, ushort, ushort);
+template [[host_name("k_df_lm_q6k_m6")]] kernel void k_df_lm_q6k_t<6u, 1u>(device const uchar *, device float *, device float *, constant DfLmHeadArgs &, uint, ushort, ushort);
+template [[host_name("k_df_lm_q6k_m7")]] kernel void k_df_lm_q6k_t<7u, 1u>(device const uchar *, device float *, device float *, constant DfLmHeadArgs &, uint, ushort, ushort);
 
 struct DfSoftcapArgs { uint n; float logit_scale, softcap; };
 kernel void k_df_softcap(device float * LOGITS [[buffer(4)]], constant DfSoftcapArgs & a [[buffer(5)]], uint idx [[thread_position_in_grid]]) {
