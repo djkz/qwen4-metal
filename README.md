@@ -1,17 +1,17 @@
 # qwen4-metal · Qwen4-35B-A3B (Rust + Metal 4)
 
-**82.1 t/s @ 133K (`+1.19 ms` flat `0→160K`) · `-7 GiB` RAM vs. `llama.cpp` · 3/3 DeepSWE v2/v3 · 1M KV**
+**`82.1 t/s` @ 133K · `106 t/s` peak (`+1.19 ms` flat `0→160K`) · `-7 GiB` RAM vs. `llama.cpp` · 1M KV**
 
-| Engine | DeepSWE (9 repos) | Score | Speed | RAM |
+| Engine | DeepSWE (9 repos) | Score | Avg / Peak Speed | RAM |
 |---|---|---:|---:|---:|
-| **`qwen4-metal` v4** *(this repo)* | 🟩 🟥 🟥 🟥 🟨 🟩 · · · | 2/6 *(v2: 3/3)* | **86–90 t/s** (flat 210K) | **27 GiB** |
-| `llama.cpp-head` *(same `UD-Q4_K_XL`)* | 🟩 🟨 🟩 · · · · · · | 2/3 | 95.1 t/s | 34 GiB |
-| [`muse-metal` v4](https://github.com/djkz/muse-metal) | 🟩 🟨 🟩 🟩 🟩 🟨 🟩 🟩 🟩 | **7/9** | 70–78 t/s (1.92×) | 25 GiB |
-| [`erisinky` 4L](https://github.com/djkz/erisinky) *(bare)* | 🟩 🟥 🟥 · · · 🟨 🟨 · | 1/3 | 95→53 t/s | 25 GiB |
+| **`qwen4-metal` v4** *(this repo)* | 🟩 🟥 🟥 🟥 🟨 🟩 · · · | 2/6 *(v2: 3/3)* | **82 / 106 t/s** (flat 210K) | **27 GiB** |
+| `llama.cpp-head` *(same `UD-Q4_K_XL`)* | 🟩 🟨 🟩 · · · · · · | 2/3 | 95.1 / 100 t/s | 34 GiB |
+| [`muse-metal` v4](https://github.com/djkz/muse-metal) | 🟩 🟨 🟩 🟩 🟩 🟨 🟩 🟩 🟩 | **7/9** | 70 / 78 t/s (1.92×) | 25 GiB |
+| [`erisinky` 4L](https://github.com/djkz/erisinky) *(bare)* | 🟩 🟥 🟥 · · · 🟨 🟨 · | 1/5 | 66 / 117 t/s | 25 GiB |
 
 `🟩` Pass · `🟨` >=80% near-miss · `🟥` <80%/abort · `·` unrun · *ofetch, fastapi, obsidian, textual, prom, dynamo, bandit, happydom, httpx*
 
-> **Metal 4 Engines:** [`djkz/muse-metal`](https://github.com/djkz/muse-metal) (`7/9` DeepSWE, `70–78 t/s`) · [`djkz/qwen4-metal`](https://github.com/djkz/qwen4-metal) (`82–90 t/s` @ 133K+) · [`djkz/erisinky`](https://github.com/djkz/erisinky) (`90.2%` LongMemEval-S) · [`djkz/inkarus`](https://github.com/djkz/inkarus) (harness)
+> **Metal 4 Engines:** [`djkz/muse-metal`](https://github.com/djkz/muse-metal) (`7/9` DeepSWE, `70–78 t/s`) · [`djkz/qwen4-metal`](https://github.com/djkz/qwen4-metal) (`82–106 t/s`) · [`djkz/erisinky`](https://github.com/djkz/erisinky) (`90.2%` LongMemEval-S, `53–117 t/s`) · [`djkz/inkarus`](https://github.com/djkz/inkarus) (harness)
 
 ### Same-Machine M5 Max Speed Ladder vs. `llama.cpp-head` (`UD-Q4_K_XL` + DFlash-2 `K=3`)
 
