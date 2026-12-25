@@ -15,14 +15,12 @@ Hand-fused **Rust + Metal 4 (`mpp::tensor_ops::matmul2d`)** inference engine for
 > **Legend:** `🟩` Official Docker Binary Pass (`BIN=1`) · `🟨` Near-miss (`>=80%` `min(F2P%, P2P%)`; `w` = working-tree solved, missed commit) · `🟥` `<80%` or abort · `·` pending.
 > **DeepSWE (9 = Cohort 1 | Cohort 2 | Cohort 3):** `ofetch, fastapi, obsidian | textual, prom, dynamo | bandit, happydom, httpx` · **LiveBench-2 (4):** `coldchain, residue, spatial, table` · **TermBench (3):** `cython, fibsqrt, sched` · **ARC-3 (2):** `vc33, ls20`
 
-| Model / Engine | DeepSWE Cohorts 1 \| 2 \| 3 (9) | LiveBench-2 (4) | TermBench (3) | ARC-3 (2) | Speed (Live Avg) | RAM |
-|---|---|---|---|---|---:|---:|
-| **Inkling 3L (bare ref)** | `[🟨100%w][ · ][ · ]\|[ · ][ · ][ · ]\|[🟨99%w][🟨93%w][ · ]` | `[ · ][ · ][ · ][ · ]` | `[ · ][ · ][ · ]` | `[ · ][ · ]` | 48→26 t/s | 19 GiB |
-| **[`erisinky` 4L](https://github.com/djkz/erisinky) (bare)** | `[🟩100%][🟥0%][🟥0%]\|[ · ][ · ][ · ]\|[🟨100%w][🟨100%w][ · ]` | `[🟥0%][🟥63%][ · ][ · ]` | `[ · ][ · ][ · ]` | `[🟥14%][🟥0%]` | 95→53 t/s | 25 GiB |
-| **  + [Sheriff / Black-Box QA](https://github.com/djkz/inkarus)** | `[ · ][ · ][ · ]\|[ · ][ · ][ · ]\|[ · ][ · ][ · ]` | `[🟩86%][🟨83%][ · ][ · ]` | `[ · ][ · ][ · ]` | `[ · ][ · ]` | 95→53 t/s | 25 GiB |
-| **[`muse-metal` v4](https://github.com/djkz/muse-metal) (`Q8_HYBRID`, Tree-16)** | `[🟩100%][🟨95%][🟩100%]\|[🟩100%][🟩100%][🟨92%]\|[🟩100%][🟩100%][🟩100%]` | `[ · ][ · ][ · ][ · ]` | `[ · ][ · ][ · ]` | `[ · ][ · ]` | 70→78 t/s (1.92× wall) | 25 GiB |
-| **[`qwen4-metal` v4](https://github.com/djkz/qwen4-metal) (`K=3`, 1M, this repo)** | `[🟩100%][🟥0%][🟥48%]\|[🟥0%][🟨94%][🟩100%]\|[ · ][ · ][ · ]` | `[ · ][ · ][ · ][ · ]` | `[ · ][ · ][ · ]` | `[ · ][ · ]` | 86→90 t/s (flat 210K) | 27 GiB |
-| **Frontier (`claude -p`)** | `[ · ][ · ][ · ]\|[ · ][ · ][ · ]\|[ · ][ · ][ · ]` | `[ · ][ · ][ · ][ · ]` | `[ · ][ · ][ · ]` | `[ · ][ · ]` | cloud API | — |
+| Model / Engine | DeepSWE (9 repos) | LiveBench-2 (4) | TermBench (3) | ARC-3 (2) | Speed | RAM |
+|---|---|---:|---:|---:|---:|---:|
+| **`qwen4-metal` v4 (`K=3`, 1M, this repo)** | **2/6 C1–C2**<br>C1: 🟩 🟥0 🟥48<br>C2: 🟥0 🟨94 🟩<br>C3: · · · | · · · · | · · · | · · | **86→90 t/s**<br>(flat 210K) | 27 GiB |
+| `llama.cpp-head` (same `UD-Q4_K_XL` ref) | **2/3 C1**<br>C1: 🟩 🟨88 🟩 | · · · · | · · · | · · | 95.1 t/s | 34 GiB |
+| [`muse-metal` v4](https://github.com/djkz/muse-metal) (`Q8_HYBRID`, Tree-16) | **7/9 (77.8%)**<br>C1: 🟩 🟨95 🟩<br>C2: 🟩 🟩 🟨92<br>C3: 🟩 🟩 🟩 | · · · · | · · · | · · | 70→78 t/s<br>(1.92× wall) | 25 GiB |
+| Frontier (`claude -p`) | pending | · · · · | · · · | · · | cloud API | — |
 
 ### Same-Machine M5 Max Speed Ladder vs. `llama.cpp-head` (`UD-Q4_K_XL` + DFlash-2 `K=3`)
 
