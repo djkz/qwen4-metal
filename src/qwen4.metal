@@ -1424,7 +1424,8 @@ kernel void k_q4_qsa_topk_blocks(
         threadgroup_barrier(mem_flags::mem_threadgroup);
 
         for (uint i = tid; i < a.n_pool; i += 256u) {
-            const uint bits = as_type<uint>(sc[i]);
+            const float v = sc[i];
+            const uint bits = (v == 0.0f) ? 0u : as_type<uint>(v);
             const uint ord = (bits & 0x80000000u) ? (~bits) : (bits ^ 0x80000000u);
             if ((ord & mask) == prefix) {
                 const uint bucket = (ord >> shift) & 0xFFu;
@@ -1479,7 +1480,8 @@ kernel void k_q4_qsa_topk_blocks(
     uint wg = cnt_gt[tid];
     uint we = cnt_eq[tid];
     for (uint i = i0; i < i1; i++) {
-        const uint bits = as_type<uint>(sc[i]);
+        const float v = sc[i];
+        const uint bits = (v == 0.0f) ? 0u : as_type<uint>(v);
         const uint ord = (bits & 0x80000000u) ? (~bits) : (bits ^ 0x80000000u);
         if (ord > thresh && wg < target_k) dst[wg++] = i;
         else if (ord == thresh && we < target_k) dst[we++] = i;

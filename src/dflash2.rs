@@ -105,6 +105,14 @@ struct Arena {
     total_floats: usize,
 }
 
+#[derive(Default)]
+pub struct DraftCheckpoint {
+    pub injected_pos: usize,
+    pub max_written_pos: usize,
+    pub min_valid_pos: usize,
+    kv_bytes: Vec<u8>,
+}
+
 pub struct DFlash2 {
     // Drop safety: Metal buffers referencing `gguf` mmap MUST drop before `gguf`!
     w_buf: Buf,
@@ -371,6 +379,28 @@ impl DFlash2 {
     pub fn rewind(&mut self, new_pos: usize) {
         assert!(self.can_rewind(new_pos), "unsafe DFlash2 rewind to {new_pos} (pos={}, max_written={})", self.injected_pos, self.max_written_pos);
         self.injected_pos = new_pos;
+    }
+
+    pub fn save_checkpoint(&self, ckpt: &mut DraftCheckpoint) {
+        let len = self.kv_buf.length();
+        ckpt.kv_bytes.resize(len, 0);
+        unsafe {
+            std::ptr::copy_nonoverlapping(self.kv_buf.contents().as_ptr() as *const u8, ckpt.kv_bytes.as_mut_ptr(), len);
+        }
+        ckpt.injected_pos = self.injected_pos;
+        ckpt.max_written_pos = self.max_written_pos;
+        ckpt.min_valid_pos = self.min_valid_pos;
+    }
+
+    pub fn restore_checkpoint(&mut self, ckpt: &DraftCheckpoint) {
+        let len = self.kv_buf.length();
+        assert_eq!(ckpt.kv_bytes.len(), len);
+        unsafe {
+            std::ptr::copy_nonoverlapping(ckpt.kv_bytes.as_ptr(), self.kv_buf.contents().as_ptr() as *mut u8, len);
+        }
+        self.injected_pos = ckpt.injected_pos;
+        self.max_written_pos = ckpt.max_written_pos;
+        self.min_valid_pos = ckpt.min_valid_pos;
     }
 
     #[inline]

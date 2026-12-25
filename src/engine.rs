@@ -257,6 +257,15 @@ const A_EXP_OUT: u32    = A_MOE_MIDH + (MAX_BATCH * TOP_EXP * FF_EXP / 2) as u32
 const A_SDPA_SCR: u32   = A_EXP_OUT + (MAX_BATCH * TOP_EXP * E) as u32;  // [MAX_BATCH * 16 * 16 * 260]
 const A_IDX_SCORES: u32 = A_SDPA_SCR + (MAX_BATCH * QSA_NH * SPLITS * (QSA_HD + 4)) as u32;
 
+#[derive(Default)]
+pub struct PromptCheckpoint {
+    pub pos: usize,
+    pub token_history: Vec<u32>,
+    ple_hist: Vec<f32>,
+    gdn_conv: Vec<f32>,
+    gdn_ssm: Vec<f32>,
+}
+
 pub struct Qwen4Engine {
     // Drop safety: Metal buffers referencing `shard1` mmap MUST drop before `shard1`!
     pub w_buf: Buf,
@@ -591,6 +600,62 @@ impl Qwen4Engine {
         self.token_history.truncate(p0);
         self.token_history.extend_from_slice(committed);
         self.valid_logits = 0;
+    }
+
+    /// Save active recurrent slot (PLE + 30 GDN conv + 30 GDN SSM = ~63 MiB) into `ckpt` so
+    /// multi-turn Jinja whitespace diffs or aborted turns rewind O(1) without a `cached=0` reset!
+    pub fn save_prompt_checkpoint(&self, ckpt: &mut PromptCheckpoint) {
+        let slot = self.active_slot;
+        let ple_elems = 9 * HC_DIM;
+        let conv_snap = 3 * GDN_CH;
+        let ssm_snap = GDN_HV * GDN_HD * GDN_HD;
+        ckpt.ple_hist.resize(ple_elems, 0.0);
+        ckpt.gdn_conv.resize(N_GDN * conv_snap, 0.0);
+        ckpt.gdn_ssm.resize(N_GDN * ssm_snap, 0.0);
+        unsafe {
+            let ple_ptr = (self.ple_hist_buf.contents().as_ptr() as *const f32).add(slot * ple_elems);
+            std::ptr::copy_nonoverlapping(ple_ptr, ckpt.ple_hist.as_mut_ptr(), ple_elems);
+            let conv_base = self.gdn_conv_buf.contents().as_ptr() as *const f32;
+            let ssm_base = self.gdn_ssm_buf.contents().as_ptr() as *const f32;
+            for l in 0..N_GDN {
+                let c_src = conv_base.add((l * GDN_SNAP + slot) * conv_snap);
+                std::ptr::copy_nonoverlapping(c_src, ckpt.gdn_conv.as_mut_ptr().add(l * conv_snap), conv_snap);
+                let s_src = ssm_base.add((l * GDN_SNAP + slot) * ssm_snap);
+                std::ptr::copy_nonoverlapping(s_src, ckpt.gdn_ssm.as_mut_ptr().add(l * ssm_snap), ssm_snap);
+            }
+        }
+        ckpt.pos = self.pos;
+        ckpt.token_history.clear();
+        ckpt.token_history.extend_from_slice(&self.token_history);
+    }
+
+    /// Restore active recurrent slot from `ckpt` (QSA KV/idx buffers are strictly append-only by `pos`).
+    pub fn restore_prompt_checkpoint(&mut self, ckpt: &PromptCheckpoint) {
+        let slot = 0usize;
+        let ple_elems = 9 * HC_DIM;
+        let conv_snap = 3 * GDN_CH;
+        let ssm_snap = GDN_HV * GDN_HD * GDN_HD;
+        assert_eq!(ckpt.ple_hist.len(), ple_elems);
+        assert_eq!(ckpt.gdn_conv.len(), N_GDN * conv_snap);
+        assert_eq!(ckpt.gdn_ssm.len(), N_GDN * ssm_snap);
+        unsafe {
+            let ple_ptr = (self.ple_hist_buf.contents().as_ptr() as *mut f32).add(slot * ple_elems);
+            std::ptr::copy_nonoverlapping(ckpt.ple_hist.as_ptr(), ple_ptr, ple_elems);
+            let conv_base = self.gdn_conv_buf.contents().as_ptr() as *mut f32;
+            let ssm_base = self.gdn_ssm_buf.contents().as_ptr() as *mut f32;
+            for l in 0..N_GDN {
+                let c_dst = conv_base.add((l * GDN_SNAP + slot) * conv_snap);
+                std::ptr::copy_nonoverlapping(ckpt.gdn_conv.as_ptr().add(l * conv_snap), c_dst, conv_snap);
+                let s_dst = ssm_base.add((l * GDN_SNAP + slot) * ssm_snap);
+                std::ptr::copy_nonoverlapping(ckpt.gdn_ssm.as_ptr().add(l * ssm_snap), s_dst, ssm_snap);
+            }
+        }
+        self.active_slot = slot;
+        self.pos = ckpt.pos;
+        self.token_history.clear();
+        self.token_history.extend_from_slice(&ckpt.token_history);
+        self.valid_logits = 0;
+        self.valid_taps = 0;
     }
 
     /// Compute CPU-side PLE n-gram XOR-hash IQ4_NL embeddings directly into `A_PLE_EMB` (`~3us`/tok, ZERO GPU RAM!).

@@ -1,7 +1,7 @@
 //! Zero-dependency HTTP/1.1 token-ID inference RPC server for Qwen4-35B-A3B + DFlash-2 + Dinkelbach AdaptiveK.
 
-use crate::dflash2::DFlash2;
-use crate::engine::{self, Qwen4Engine};
+use crate::dflash2::{DFlash2, DraftCheckpoint};
+use crate::engine::{self, PromptCheckpoint, Qwen4Engine};
 use crate::tokenizer::Tokenizer;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -76,6 +76,7 @@ fn target_dist(logits: &[f32], temp: f32, top_k: usize, top_p: f32, min_p: f32) 
     };
     cands.sort_unstable_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
     let max_l = cands[0].1;
+    assert!(max_l.is_finite(), "[qwen4-metal FATAL] non-finite logit in target_dist: max_l={max_l}");
     let inv_t = 1.0 / t;
     let mut sum = 0.0f32;
     for (_, v) in &mut cands {
@@ -166,12 +167,18 @@ pub fn serve(eng: &mut Qwen4Engine, mut df: Option<DFlash2>, port: u16, adaptive
     );
 
     let mut cached_tokens: Vec<u32> = Vec::new();
+    let mut prompt_ckpt = PromptCheckpoint::default();
+    let mut draft_ckpt = DraftCheckpoint::default();
+    let mut ckpt_tokens: Vec<u32> = Vec::new();
     let mut verify_ms_tbl: [f64; 8] = [12.53, 14.60, 16.54, 18.48, 20.78, 23.08, 25.56, 28.05];
     let mut overhead_ms_ema = 2.5f64;
 
     for stream in listener.incoming() {
         let Ok(stream) = stream else { continue; };
-        let _ = handle_conn(stream, eng, &mut df, &tok, &mut cached_tokens, adaptive_k, fixed_k, &mut verify_ms_tbl, &mut overhead_ms_ema);
+        let _ = handle_conn(
+            stream, eng, &mut df, &tok, &mut cached_tokens, &mut prompt_ckpt, &mut draft_ckpt, &mut ckpt_tokens,
+            adaptive_k, fixed_k, &mut verify_ms_tbl, &mut overhead_ms_ema,
+        );
     }
 }
 
@@ -182,6 +189,9 @@ fn handle_conn(
     df: &mut Option<DFlash2>,
     tok: &Tokenizer,
     cached_tokens: &mut Vec<u32>,
+    prompt_ckpt: &mut PromptCheckpoint,
+    draft_ckpt: &mut DraftCheckpoint,
+    ckpt_tokens: &mut Vec<u32>,
     adaptive_k: bool,
     fixed_k: Option<usize>,
     verify_ms_tbl: &mut [f64; 8],
@@ -235,7 +245,10 @@ fn handle_conn(
             write_resp(&mut stream, 200, &out)
         }
         ("POST", "/generate") => {
-            let resp = handle_generate(&body_str, &stream, eng, df, cached_tokens, adaptive_k, fixed_k, verify_ms_tbl, overhead_ms_ema);
+            let resp = handle_generate(
+                &body_str, &stream, eng, df, tok, cached_tokens, prompt_ckpt, draft_ckpt, ckpt_tokens,
+                adaptive_k, fixed_k, verify_ms_tbl, overhead_ms_ema,
+            );
             write_resp(&mut stream, 200, &resp)
         }
         _ => write_resp(&mut stream, 404, r#"{"error":"not found"}"#),
@@ -261,7 +274,11 @@ fn handle_generate(
     stream: &TcpStream,
     eng: &mut Qwen4Engine,
     df: &mut Option<DFlash2>,
+    tok: &Tokenizer,
     cached_tokens: &mut Vec<u32>,
+    prompt_ckpt: &mut PromptCheckpoint,
+    draft_ckpt: &mut DraftCheckpoint,
+    ckpt_tokens: &mut Vec<u32>,
     adaptive_k: bool,
     fixed_k: Option<usize>,
     verify_ms_tbl: &mut [f64; 8],
@@ -288,20 +305,43 @@ fn handle_generate(
     let stop_tokens = json_get_u32_array(body, "stop_tokens").unwrap_or_else(|| vec![248046, 248044]);
 
     let max_gen = max_tokens.min(eng.max_ctx.saturating_sub(prompt.len()));
+    if let Ok(thresh) = std::env::var("QWEN4_DUMP_PROMPT_GT") {
+        if let Ok(n) = thresh.parse::<usize>() {
+            if prompt.len() > n {
+                let path = std::env::var("QWEN4_DUMP_PROMPT_PATH").unwrap_or_else(|_| "/tmp/qwen4_dump_prompt.json".to_string());
+                let s = format!("[{}]", prompt.iter().map(|x| x.to_string()).collect::<Vec<_>>().join(","));
+                let _ = std::fs::write(&path, s);
+                eprintln!("[qwen4-metal dump] wrote {} prompt tokens to {path}", prompt.len());
+            }
+        }
+    }
 
-    // Exact recurrent prefix reuse: if `prompt` extends `cached_tokens` strictly (all 30 GDN SSM + PLE + QSA states valid!),
-    // prefill ONLY the new suffix! Otherwise clean reset + 64-tok Metal 4 prefill!
+    // Exact recurrent prefix reuse:
+    //   1) Full hit against `cached_tokens` (0ms rewind)
+    //   2) Turn-start checkpoint hit against `ckpt_tokens` (~0.2ms O(1) memcpy rewind, saving 70-95s on Jinja whitespace diffs!)
+    //   3) Clean reset from 0
     let exact_prefix_hit = !cached_tokens.is_empty()
         && prompt.len() > cached_tokens.len()
         && prompt[..cached_tokens.len()] == cached_tokens[..];
+    let ckpt_prefix_hit = !exact_prefix_hit
+        && !ckpt_tokens.is_empty()
+        && prompt.len() > ckpt_tokens.len()
+        && prompt[..ckpt_tokens.len()] == ckpt_tokens[..];
 
     let t_pre = Instant::now();
     let start_idx = if exact_prefix_hit {
         cached_tokens.len()
+    } else if ckpt_prefix_hit {
+        eng.restore_prompt_checkpoint(prompt_ckpt);
+        if let Some(d) = df.as_mut() { d.restore_checkpoint(draft_ckpt); }
+        cached_tokens.clear();
+        cached_tokens.extend_from_slice(ckpt_tokens);
+        ckpt_tokens.len()
     } else {
         eng.reset();
         if let Some(d) = df.as_mut() { d.reset(); }
         cached_tokens.clear();
+        ckpt_tokens.clear();
         0
     };
 
@@ -323,6 +363,11 @@ fn handle_generate(
         p_off = end;
     }
     cached_tokens.extend_from_slice(&prompt[start_idx..]);
+    // Save turn-start checkpoint right after prompt prefill (~75 MiB, ~0.2ms) for O(1) recovery!
+    eng.save_prompt_checkpoint(prompt_ckpt);
+    if let Some(d) = df.as_ref() { d.save_checkpoint(draft_ckpt); }
+    ckpt_tokens.clear();
+    ckpt_tokens.extend_from_slice(cached_tokens);
     let prefill_ms = t_pre.elapsed().as_secs_f64() * 1000.0;
 
     let mut rng = Rng::new(seed);
@@ -422,12 +467,12 @@ fn handle_generate(
                     let dt = draft_items[j].0;
                     if gen.len() < max_gen {
                         gen.push(dt);
-                        commit_n += 1;
                         if stop_tokens.contains(&dt) {
                             finish_reason = "stop";
                             stopped = true;
                             break;
                         }
+                        commit_n += 1;
                     } else {
                         break;
                     }
@@ -446,6 +491,13 @@ fn handle_generate(
                 rounds += 1;
                 total_acc += commit_n;
 
+                if rounds % 1024 == 0 {
+                    let tail_start = gen.len().saturating_sub(32);
+                    let mut tb = Vec::new();
+                    for &t in &gen[tail_start..] { tb.extend_from_slice(&tok.decode_bytes(t)); }
+                    let tail_s = String::from_utf8_lossy(&tb).replace('\n', "\\n");
+                    eprintln!("[qwen4-metal progress] prompt={} gen={} rounds={} pos={} tail={:?}", prompt.len(), gen.len(), rounds, eng.pos, tail_s);
+                }
                 if rounds % 64 == 0 && peer_disconnected(stream) {
                     finish_reason = "abort";
                     break;
@@ -461,7 +513,7 @@ fn handle_generate(
                 id_last = next_id;
             }
             // Scalar tail for remaining < block_size context slots
-            while gen.len() < max_gen && eng.pos < eng.max_ctx && finish_reason != "stop" {
+            while gen.len() < max_gen && eng.pos < eng.max_ctx && finish_reason == "length" {
                 let p0 = eng.pos;
                 eng.forward_batch(&[id_last], 1, true);
                 d.inject(&eng.tap_buf, p0, 1);
@@ -472,6 +524,10 @@ fn handle_generate(
                 total_acc += 1;
                 if stop_tokens.contains(&nt) {
                     finish_reason = "stop";
+                    break;
+                }
+                if rounds % 64 == 0 && peer_disconnected(stream) {
+                    finish_reason = "abort";
                     break;
                 }
                 id_last = nt;
@@ -488,9 +544,19 @@ fn handle_generate(
                     finish_reason = "stop";
                     break;
                 }
+                if rounds % 64 == 0 && peer_disconnected(stream) {
+                    finish_reason = "abort";
+                    break;
+                }
                 id_last = nt;
             }
         }
+    }
+    if finish_reason == "abort" && !ckpt_tokens.is_empty() {
+        eng.restore_prompt_checkpoint(prompt_ckpt);
+        if let Some(d) = df.as_mut() { d.restore_checkpoint(draft_ckpt); }
+        cached_tokens.clear();
+        cached_tokens.extend_from_slice(ckpt_tokens);
     }
 
     let decode_ms = t_dec.elapsed().as_secs_f64() * 1000.0;
@@ -499,7 +565,7 @@ fn handle_generate(
     let dec_tps = if decode_ms > 0.0 { gen.len() as f64 / (decode_ms / 1000.0) } else { 0.0 };
     eprintln!(
         "[qwen4-metal req] prompt={} (cached={}) prefill={:.1}ms | gen={} decode={:.1}ms ({:.1} tok/s) rounds={} mean_K={:.2} mean_acc={:.2} (d={:.2} v={:.2} s={:.2} i={:.2}) stop={}",
-        prompt.len(), if exact_prefix_hit { start_idx } else { 0 }, prefill_ms,
+        prompt.len(), start_idx, prefill_ms,
         gen.len(), decode_ms, dec_tps, rounds, mean_k, mean_acc,
         if rounds > 0 { sum_d_ms / rounds as f64 } else { 0.0 },
         if rounds > 0 { sum_v_ms / rounds as f64 } else { 0.0 },
@@ -517,7 +583,7 @@ fn handle_generate(
     out.push_str(&format!(
         r#"],"prompt_tokens":{},"cached_tokens":{},"completion_tokens":{},"prefill_ms":{:.2},"decode_ms":{:.2},"rounds":{},"mean_acc":{:.3},"mean_k":{:.3},"finish_reason":"{}"}}"#,
         prompt.len(),
-        if exact_prefix_hit { start_idx } else { 0 },
+        start_idx,
         gen.len(),
         prefill_ms,
         decode_ms,

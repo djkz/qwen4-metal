@@ -119,8 +119,10 @@ def compile_chat_template(tpl_src: str) -> jinja2.Template:
     def _raise_exc(msg: str) -> None:
         raise ValueError(msg)
 
+    _session_now = datetime.datetime.now()
+
     def _strftime_now(fmt: str) -> str:
-        return datetime.datetime.now().strftime(fmt)
+        return _session_now.strftime(fmt)
 
     env.globals["raise_exception"] = _raise_exc
     env.globals["strftime_now"] = _strftime_now
@@ -230,12 +232,10 @@ def parse_muse_output(text: str, tools: list[dict[str, Any]] | None) -> dict[str
             matched_any = False
             for im in _ATEM_INVOKE_RE.finditer(bm.group(1)):
                 fname = html.unescape(im.group(1))
-                if fname not in tool_schemas:
-                    continue
                 if recipient != "tool" and recipient != fname and not recipient.endswith("." + fname):
                     continue
                 inner = im.group(2)
-                props = tool_schemas[fname]
+                props = tool_schemas.get(fname, {})
                 args: dict[str, Any] = {}
                 for pm in _ATEM_PARAM_RE.finditer(inner):
                     pname = html.unescape(pm.group(1))
@@ -269,22 +269,30 @@ def parse_qwen4_output(text: str, tools: list[dict[str, Any]] | None, thinking_o
             tool_schemas[fn["name"]] = (fn.get("parameters") or {}).get("properties") or {}
 
     reasoning = ""
-    tm = re.search(r"<think>(.*?)</think>", text, re.DOTALL)
-    if tm:
-        reasoning = tm.group(1).strip()
-        rest = text[tm.end():]
-    elif "</think>" in text:
-        idx = text.find("</think>")
-        reasoning = text[:idx].strip()
-        rest = text[idx + len("</think>"):]
-    elif text.startswith("<think>"):
-        reasoning = text[len("<think>"):].strip()
-        rest = ""
-    elif thinking_open and "<tool_call>" not in text:
-        reasoning = text.strip()
-        rest = ""
+    if thinking_open:
+        if "</think>" in text:
+            idx = text.find("</think>")
+            reasoning = text[:idx].strip()
+            rest = text[idx + len("</think>"):]
+        elif "<tool_call>" not in text:
+            reasoning = text.strip()
+            rest = ""
+        else:
+            rest = text
     else:
-        rest = text
+        tm = re.search(r"<think>(.*?)</think>", text, re.DOTALL)
+        if tm:
+            reasoning = tm.group(1).strip()
+            rest = text[tm.end():]
+        elif "</think>" in text:
+            idx = text.find("</think>")
+            reasoning = text[:idx].strip()
+            rest = text[idx + len("</think>"):]
+        elif text.startswith("<think>"):
+            reasoning = text[len("<think>"):].strip()
+            rest = ""
+        else:
+            rest = text
 
     tool_calls: list[dict[str, Any]] = []
     if tool_schemas:
@@ -293,9 +301,7 @@ def parse_qwen4_output(text: str, tools: list[dict[str, Any]] | None, thinking_o
             fm = _Q4_FN_RE.search(inner)
             if fm:
                 fname = fm.group(1).strip()
-                if fname not in tool_schemas:
-                    continue
-                props = tool_schemas[fname]
+                props = tool_schemas.get(fname, {})
                 args: dict[str, Any] = {}
                 for pm in _Q4_PARAM_RE.finditer(fm.group(2)):
                     pname = pm.group(1).strip()
@@ -312,7 +318,7 @@ def parse_qwen4_output(text: str, tools: list[dict[str, Any]] | None, thinking_o
                 try:
                     obj = json.loads(inner)
                     fname = obj.get("name", "")
-                    if fname in tool_schemas:
+                    if fname:
                         args = obj.get("arguments") or {}
                         tool_calls.append({
                             "id": f"call_{uuid.uuid4().hex[:12]}",
