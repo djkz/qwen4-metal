@@ -77,7 +77,6 @@ src/tokenizer.rs    Native BPE tokenizer + unicode_tables.rs
 
 ## Companion Repos & References
 
-- **[`djkz/muse-metal`](https://github.com/djkz/muse-metal)** — Pure Rust + Metal 4 engine for **Muse-Glimmer-1.5-30B** (`Q8_HYBRID`, `Tree N=16`, `70–78 t/s`, `7/9` DeepSWE)
-- **[`djkz/erisinky`](https://github.com/djkz/erisinky)** — Pure Rust + Metal 4 engine for **Inkling-2-Mini** (`4L` VarLoop, `95→53 t/s`, `<95K` reasoning/math)
-- **[`djkz/inkarus`](https://github.com/djkz/inkarus)** — Shared Rust harness + optional Brain Plugins (`onto-oracle`, 7-Skeptic Sheriff / Black-Box QA)
-- Extended write-ups: [dj.kz](https://dj.kz)
+- **Write-up:** [Qwen4 on Metal 4: Flat 82.1 tok/s at 133K and the M=4 to M=5 MoE Cliff](https://dj.kz/posts/qwen4-metal-hybrid-moe-cliff/)
+- **[`djkz/muse-metal`](https://github.com/djkz/muse-metal)** — Pure Rust + Metal 4 engine for Muse-Glimmer-1.5-30B (`70/78 t/s`, `7/9` DeepSWE bare)
+- **[`djkz/inkarus`](https://github.com/djkz/inkarus)** — Shared Rust harness, `onto-oracle`, and Black-Box QA
