@@ -336,7 +336,7 @@ def parse_qwen4_output(text: str, tools: list[dict[str, Any]] | None, thinking_o
     return msg
 
 
-def rpc_post(backend_port: int, path: str, payload: dict[str, Any], timeout_s: float = 905.0) -> dict[str, Any]:
+def rpc_post(backend_port: int, path: str, payload: dict[str, Any], timeout_s: float | None = None) -> dict[str, Any]:
     req = urllib.request.Request(
         f"http://127.0.0.1:{backend_port}{path}",
         data=json.dumps(payload).encode("utf-8"),
